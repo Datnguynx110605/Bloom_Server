@@ -147,7 +147,7 @@ public sealed class SupportService(
 
         var rows = db.DeliveryFailures.AsNoTracking();
         if (request.HasStatus) rows = rows.Where(f => f.Status == request.Status);
-        var page = await rows.OrderBy(f => f.CreatedAt).ThenBy(f => f.ShipmentId).Skip(skip).Take(take).ToListAsync(context.CancellationToken);
+        var page = await rows.OrderBy(f => f.CreatedAt).ThenBy(f => f.ShipmentId).Skip(skip).Take(take).Select(FailureRow.Select).ToListAsync(context.CancellationToken);
         return new ListDeliveryFailuresResponse { Items = { await Views.FailuresAsync(db, page, context.CancellationToken) } };
     }
 

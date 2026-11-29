@@ -117,7 +117,7 @@ public sealed class CustomerService(FulfillmentDbContext db, IdempotencyGuard gu
         var caller = Caller.From(context).RequireCustomer();
         var (skip, take) = Inputs.Paging(request.Page, request.PageSize);
         var page = await db.ReturnRequests.AsNoTracking().Where(r => r.AccountId == caller.UserId)
-            .OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id).Skip(skip).Take(take).ToListAsync(context.CancellationToken);
+            .OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id).Skip(skip).Take(take).Select(ReturnRow.Select).ToListAsync(context.CancellationToken);
         return new ListMyReturnsResponse { Items = { await Views.ReturnsAsync(db, page, context.CancellationToken) } };
     }
 
