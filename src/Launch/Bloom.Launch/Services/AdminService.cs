@@ -48,7 +48,7 @@ public sealed class AdminService(
         db.Launches.Add(row);
         audit.Record(caller, "launch.created", row.Id);
         await db.SaveChangesAsync(context.CancellationToken);
-        return Views.Admin(row);
+        return Views.Admin(AdminLaunchRow.From(row));
     }
 
     public override async Task<AdminLaunch> AdminGetLaunch(AdminGetLaunchRequest request, ServerCallContext context)
@@ -70,7 +70,8 @@ public sealed class AdminService(
             var (at, id) = ReadPageToken(request.PageToken);
             rows = rows.Where(l => l.CreatedAt < at || (l.CreatedAt == at && l.Id.CompareTo(id) < 0));
         }
-        var page = await rows.OrderByDescending(l => l.CreatedAt).ThenByDescending(l => l.Id).Take(size + 1).ToListAsync(context.CancellationToken);
+        var page = await rows.OrderByDescending(l => l.CreatedAt).ThenByDescending(l => l.Id).Take(size + 1)
+            .Select(AdminLaunchRow.Select).ToListAsync(context.CancellationToken);
         var response = new AdminListLaunchesResponse { Launches = { page.Take(size).Select(Views.Admin) } };
         if (page.Count > size) response.NextPageToken = WritePageToken(page[size - 1]);
         return response;
@@ -346,7 +347,7 @@ public sealed class AdminService(
         }
     }
 
-    private static string WritePageToken(LaunchRow last) =>
+    private static string WritePageToken(AdminLaunchRow last) =>
         Base64Url.EncodeToString(Encoding.UTF8.GetBytes($"{last.CreatedAt.UtcTicks}|{last.Id}"));
 
     private static (DateTimeOffset At, Guid Id) ReadPageToken(string token)
