@@ -1,9 +1,41 @@
+using System.Linq.Expressions;
+using Bloom.Order.Contracts;
 using Bloom.Order.Data;
 using Bloom.Order.Errors;
 using Google.Protobuf.WellKnownTypes;
 using Microsoft.EntityFrameworkCore;
 
 namespace Bloom.Order.Domain;
+
+internal sealed record CartLineRow(int LineNo, string Kind, Guid SkuId, int? ParentLineNo, int Quantity);
+
+/// <summary>An order as one customer or staff member sees it: every column but the internal flags and the payment link.</summary>
+internal sealed record OrderDetailRow(
+    Guid Id, string Number, Guid AccountId, string Kind, Guid? LaunchId, string Status, string? CancelReason, ShipToV1 ShipTo, string ShippingOption, string Currency,
+    long SubtotalCents, long DiscountCents, long TaxCents, long ShippingCents, long TotalCents, int TaxRateBp, long Version, DateTimeOffset CreatedAt,
+    DateTimeOffset? DeadlineAt, DateTimeOffset? DeliveredAt);
+
+internal sealed record OrderLineRow(
+    int LineNo, string Kind, Guid SkuId, Guid ProductId, Guid CategoryId, string Name, bool Serialized, int? ParentLineNo, int? CoverageMonths, int Quantity,
+    long UnitPriceCents, long DiscountCents, long TaxCents, long PaidCents, int ReturnedQty, long RefundedCents);
+
+internal sealed record StatusChangeRow(string? FromStatus, string ToStatus, string ActorType, Guid? ActorId, string? Reason, DateTimeOffset At);
+
+internal sealed record OrderSummaryRow(Guid Id, string Number, string Kind, string Status, long TotalCents, DateTimeOffset CreatedAt);
+
+/// <summary>A coupon as staff see it, without the normalized code and the update time.</summary>
+internal sealed record CouponRow(
+    Guid Id, string CodeDisplay, string Type, int Value, string Scope, int UsesCount, bool Active, long Version, DateTimeOffset CreatedAt,
+    DateTimeOffset? StartsAt, DateTimeOffset? ExpiresAt, long? MinSpendCents, int? TotalLimit, int? PerCustomerLimit)
+{
+    public static readonly Expression<Func<Data.Coupon, CouponRow>> Select = c => new(
+        c.Id, c.CodeDisplay, c.Type, c.Value, c.Scope, c.UsesCount, c.Active, c.Version, c.CreatedAt, c.StartsAt, c.ExpiresAt, c.MinSpendCents, c.TotalLimit, c.PerCustomerLimit);
+}
+
+internal sealed record SettingsRow(long ExpressFeeCents, long Version, Guid? UpdatedBy, DateTimeOffset UpdatedAt)
+{
+    public static readonly Expression<Func<Data.CheckoutSettings, SettingsRow>> Select = s => new(s.ExpressFeeCents, s.Version, s.UpdatedBy, s.UpdatedAt);
+}
 
 /// <summary>Entity to proto mapping for the Cart and staff APIs.</summary>
 public static class Views
@@ -15,7 +47,8 @@ public static class Views
     public static async Task<Api.Cart> CartAsync(OrderDbContext db, Upstreams upstreams, Guid accountId, CancellationToken ct)
     {
         var view = new Api.Cart { Version = await db.Carts.AsNoTracking().Where(c => c.AccountId == accountId).Select(c => c.Version).SingleOrDefaultAsync(ct) };
-        var lines = await db.CartLines.AsNoTracking().Where(l => l.AccountId == accountId).OrderBy(l => l.LineNo).ToListAsync(ct);
+        var lines = await db.CartLines.AsNoTracking().Where(l => l.AccountId == accountId).OrderBy(l => l.LineNo)
+            .Select(l => new CartLineRow(l.LineNo, l.Kind, l.SkuId, l.ParentLineNo, l.Quantity)).ToListAsync(ct);
         if (lines.Count == 0) return view;
 
         var pricing = await upstreams.PricingAsync(lines.Select(l => l.SkuId), ct);
@@ -45,9 +78,15 @@ public static class Views
     /// </summary>
     public static async Task<Api.Order> OrderAsync(OrderDbContext db, IQueryable<OrderRow> scope, Guid id, CancellationToken ct, Guid? customerId = null)
     {
-        var o = await scope.SingleOrDefaultAsync(x => x.Id == id, ct) ?? throw OrderErrors.NotFound("The order");
-        var lines = await db.OrderLines.AsNoTracking().Where(l => l.OrderId == id).OrderBy(l => l.LineNo).ToListAsync(ct);
-        var history = await db.OrderStatusHistory.AsNoTracking().Where(h => h.OrderId == id).OrderBy(h => h.Id).ToListAsync(ct);
+        var o = await scope.Where(x => x.Id == id).Select(x => new OrderDetailRow(
+            x.Id, x.Number, x.AccountId, x.Kind, x.LaunchId, x.Status, x.CancelReason, x.ShipTo, x.ShippingOption, x.Currency, x.SubtotalCents, x.DiscountCents,
+            x.TaxCents, x.ShippingCents, x.TotalCents, x.TaxRateBp, x.Version, x.CreatedAt, x.DeadlineAt, x.DeliveredAt)).SingleOrDefaultAsync(ct)
+            ?? throw OrderErrors.NotFound("The order");
+        var lines = await db.OrderLines.AsNoTracking().Where(l => l.OrderId == id).OrderBy(l => l.LineNo).Select(l => new OrderLineRow(
+            l.LineNo, l.Kind, l.SkuId, l.ProductId, l.CategoryId, l.Name, l.Serialized, l.ParentLineNo, l.CoverageMonths, l.Quantity, l.UnitPriceCents,
+            l.DiscountCents, l.TaxCents, l.PaidCents, l.ReturnedQty, l.RefundedCents)).ToListAsync(ct);
+        var history = await db.OrderStatusHistory.AsNoTracking().Where(h => h.OrderId == id).OrderBy(h => h.Id)
+            .Select(h => new StatusChangeRow(h.FromStatus, h.ToStatus, h.ActorType, h.ActorId, h.Reason, h.At)).ToListAsync(ct);
         var view = new Api.Order
         {
             Id = o.Id.ToString("D"), Number = o.Number, AccountId = o.AccountId.ToString("D"), Kind = o.Kind, LaunchId = o.LaunchId?.ToString("D") ?? "", Status = o.Status,
@@ -81,7 +120,8 @@ public static class Views
     /// <summary>One page of <paramref name="orders"/>, newest first (<c>created_at DESC, id DESC</c>).</summary>
     public static async Task<Api.ListOrdersResponse> OrderPageAsync(IQueryable<OrderRow> orders, int skip, int take, CancellationToken ct)
     {
-        var rows = await orders.OrderByDescending(o => o.CreatedAt).ThenByDescending(o => o.Id).Skip(skip).Take(take).ToListAsync(ct);
+        var rows = await orders.OrderByDescending(o => o.CreatedAt).ThenByDescending(o => o.Id).Skip(skip).Take(take)
+            .Select(o => new OrderSummaryRow(o.Id, o.Number, o.Kind, o.Status, o.TotalCents, o.CreatedAt)).ToListAsync(ct);
         var response = new Api.ListOrdersResponse();
         response.Items.AddRange(rows.Select(o => new Api.OrderSummary
         {
@@ -90,7 +130,7 @@ public static class Views
         return response;
     }
 
-    public static Api.Coupon CouponView(Data.Coupon c, IEnumerable<CouponScopeItem> items)
+    internal static Api.Coupon CouponView(CouponRow c, IEnumerable<CouponScopeItem> items)
     {
         var view = new Api.Coupon
         {
@@ -106,7 +146,7 @@ public static class Views
         return view;
     }
 
-    public static Api.CheckoutSettings SettingsView(Data.CheckoutSettings s) => new()
+    internal static Api.CheckoutSettings SettingsView(SettingsRow s) => new()
     {
         ExpressFeeCents = s.ExpressFeeCents, Version = s.Version, UpdatedBy = s.UpdatedBy?.ToString("D") ?? "", UpdatedAt = Timestamp.FromDateTimeOffset(s.UpdatedAt),
     };
