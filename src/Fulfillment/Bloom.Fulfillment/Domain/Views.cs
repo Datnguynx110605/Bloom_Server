@@ -30,7 +30,7 @@ internal sealed record FailureRow(Guid ShipmentId, string Kind, string Status, s
 
 internal sealed record CoverageRow(string Serial, Guid OrderId, string Status, int CoverageMonths, DateTimeOffset? StartsAt, DateTimeOffset? EndsAt);
 
-/// <summary>Entity to proto mapping for the Warehouse, Support and Customer APIs.</summary>
+/// <summary>Projection-row (and, for shipments, entity) to proto mapping for the Warehouse, Support and Customer APIs.</summary>
 public static class Views
 {
     public static async Task<V1.PackTask> PackTaskAsync(FulfillmentDbContext db, Guid taskId, CancellationToken ct) =>

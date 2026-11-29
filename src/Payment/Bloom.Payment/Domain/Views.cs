@@ -3,12 +3,12 @@ using Google.Protobuf.WellKnownTypes;
 
 namespace Bloom.Payment.Domain;
 
-/// <summary>Table rows as the messages of <c>GetPayment</c> (04-payment §5.1): null text is <c>""</c>, a null time is unset.</summary>
 /// <summary>Every <see cref="PaymentRow"/> column <c>GetPayment</c> returns; the claim lock (<c>LockedUntil</c>) is internal.</summary>
 internal sealed record PaymentInfoRow(
     Guid Id, Guid OrderId, string OrderNumber, Guid AccountId, long AmountCents, string Currency, string Status, string? StripeSessionId, string? StripePaymentIntentId,
     string? CheckoutUrl, DateTimeOffset? SessionExpiresAt, bool CancelRequested, long RefundedCents, DateTimeOffset? SucceededAt, long Version, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
 
+/// <summary>Table rows as the messages of <c>GetPayment</c> (04-payment §5.1): null text is <c>""</c>, a null time is unset.</summary>
 public static class Views
 {
     internal static PaymentDetails Of(PaymentInfoRow p) => new()

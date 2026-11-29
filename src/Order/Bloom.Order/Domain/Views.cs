@@ -37,7 +37,7 @@ internal sealed record SettingsRow(long ExpressFeeCents, long Version, Guid? Upd
     public static readonly Expression<Func<Data.CheckoutSettings, SettingsRow>> Select = s => new(s.ExpressFeeCents, s.Version, s.UpdatedBy, s.UpdatedAt);
 }
 
-/// <summary>Entity to proto mapping for the Cart and staff APIs.</summary>
+/// <summary>Projection-row to proto mapping for the Cart and staff APIs.</summary>
 public static class Views
 {
     /// <summary>
