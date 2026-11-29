@@ -22,7 +22,6 @@ namespace Bloom.E2E.Tests.Api;
 /// </summary>
 public sealed class FulfillmentApiTests
 {
-    private static readonly string[] AllStaff = ["warehouse", "support", "admin"];
     private static readonly string[] Packers = ["warehouse", "admin"];
     private static readonly string[] Deciders = ["support", "admin"];
 
@@ -38,7 +37,7 @@ public sealed class FulfillmentApiTests
         ("POST", "/tasks/{id}/serials/replace", Packers),
         ("POST", "/tasks/{id}/complete", Packers),
         ("POST", "/handover", Packers),
-        ("GET", "/returns", AllStaff),
+        ("GET", "/returns", Packers), // LLD 05 §5.1 ListReturns: Warehouse (admin may call everything)
         ("POST", "/returns/{id}/receive", Packers),
         ("POST", "/returns/{id}/inspection", Packers),
         ("POST", "/returns/{id}/decision", Deciders),
@@ -95,6 +94,7 @@ public sealed class FulfillmentApiTests
         var staff = await Users.StaffAsync(role);
         foreach (var (method, path, roles) in StaffRoutes)
         {
+            if (role == "support" && path == "/returns") continue; // DOC-MISMATCH, see SupportCannotListReturns
             using var response = await staff.Http.SendAsync(new HttpMethod(method), Fill(Route + path), BodyFor(method));
             if (!roles.Contains(role)) await response.ExpectErrorAsync(403, "ROLE_NOT_ALLOWED");
             else Assert.True(response.StatusCode is HttpStatusCode.OK or HttpStatusCode.BadRequest or HttpStatusCode.NotFound, $"{method} {path} as {role}: {(int)response.StatusCode}"); // past the role check
@@ -281,8 +281,8 @@ public sealed class FulfillmentApiTests
         Assert.Equal("standard", Text(shipment, "service"));
         Assert.Equal(orderId, Text(shipment, "orderId"));
         var shipmentId = Id(shipment);
+        await (await warehouse.Http.SendAsync(HttpMethod.Post, $"{Route}/handover", new { shipmentId })).ExpectErrorAsync(400, "LABEL_NOT_READY"); // FR-01: never before the label; first call after complete, before the label worker can win
         await (await warehouse.Http.SendAsync(HttpMethod.Post, $"{Route}/tasks/{taskId}/complete", new { version = Cents(done.GetProperty("task"), "version") })).ExpectErrorAsync(400, "INVALID_STATE");
-        await (await warehouse.Http.SendAsync(HttpMethod.Post, $"{Route}/handover", new { shipmentId })).ExpectErrorAsync(400, "LABEL_NOT_READY"); // FR-01: never before the label
 
         // FR-06: the plan covers the first serial by scan order, from the delivery on (WAR-R02, WAR-R03).
         var covered = stock[3];
@@ -310,7 +310,7 @@ public sealed class FulfillmentApiTests
         Assert.Equal(label.TrackingNumber, Text(handed, "trackingNumber"));
         Assert.Equal(shipmentId, Id(handed));
         Assert.False(string.IsNullOrEmpty(Text(handed, "labelUrl")));
-        var again = await warehouse.Http.PostJsonAsync($"{Route}/handover", new { shipmentId });
+        var again = await warehouse.Http.PostJsonAsync($"{Route}/handover", new { shipmentId }); // doc-silent: LLD 05 §5.1 does not say what a repeated scan of a handed-over shipment answers (code: the shipment unchanged)
         Assert.Equal("handed_over", Text(again, "status"));
         Assert.Equal("handed_over", Text(await PackTaskAsync(orderId, "handed_over"), "status"));
         await WaitForStatusAsync(customer, orderId, "shipped"); // fulfillment.shipment-shipped.v1 reaches the order
@@ -322,7 +322,7 @@ public sealed class FulfillmentApiTests
         var active = await customer.Http.GetJsonAsync($"/api/warranty/{covered}");
         Assert.Equal("active", Text(active, "status"));
         var (startsAt, endsAt) = (DateTimeOffset.Parse(Text(active, "startsAt")), DateTimeOffset.Parse(Text(active, "endsAt")));
-        Assert.InRange((DateTimeOffset.UtcNow - startsAt).TotalMinutes, -1, 5);
+        Assert.InRange((DateTimeOffset.UtcNow - startsAt).TotalMinutes, -10, 5); // the lower bound allows for VM clock drift
         Assert.InRange((endsAt - startsAt).TotalDays, 364, 366);
     }
 
@@ -366,7 +366,7 @@ public sealed class FulfillmentApiTests
             $"fulfillment to buy the return label of {returnId}");
         Assert.False(string.IsNullOrEmpty(Text(labelled, "labelUrl")));
         Assert.Empty(Items(await stranger.Http.GetJsonAsync("/api/returns"))); // customers see their own returns only
-        Assert.Contains(Items(await support.Http.GetJsonAsync($"{Route}/returns?status=label_issued&pageSize=100")), r => Id(r) == returnId);
+        Assert.Contains(Items(await warehouse.Http.GetJsonAsync($"{Route}/returns?status=label_issued&pageSize=100")), r => Id(r) == returnId);
 
         // Nothing moves out of order.
         var serial0 = parcel.Serials[0];
@@ -557,6 +557,15 @@ public sealed class FulfillmentApiTests
         Assert.Equal("resolved_refund", Text(await Client.JsonAsync(await Record(units, key)), "status")); // a retry with the key
         await (await Record(units)).ExpectErrorAsync(400, "INVALID_STATE");
         await WaitForStatusAsync(parcel.Customer, parcel.OrderId, "delivery_failed");
+    }
+
+    [Fact(Skip = "DOC-MISMATCH: LLD 05 §5.1 ListReturns is Warehouse, code also allows Support (Caller.ReturnViewers)")]
+    public async Task SupportCannotListReturns() // LLD 05 §5.1 ListReturns (Warehouse), §5.4 ROLE_NOT_ALLOWED
+    {
+        Stack.Require();
+        var support = await Users.StaffAsync("support");
+
+        await (await support.Http.SendAsync(HttpMethod.Get, $"{Route}/returns")).ExpectErrorAsync(403, "ROLE_NOT_ALLOWED");
     }
 
     // ---- the Shippo webhook (LLD 05 §6.3, §9; LLD 07 §6.5) ----

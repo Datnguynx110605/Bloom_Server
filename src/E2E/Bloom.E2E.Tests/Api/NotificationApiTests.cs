@@ -63,7 +63,7 @@ public sealed class NotificationApiTests
 
         var list = await customer.Http.GetJsonAsync("/api/notifications");
         Assert.Empty(Items(list, "notifications"));
-        Assert.Equal("", Text(list, "nextPageToken")); // an empty token marks the last page
+        Assert.Equal("", Text(list, "nextPageToken")); // doc-silent in LLD 09 (the proto comment says an empty next_page_token marks the last page)
         Assert.Equal(0, Cents(await customer.Http.GetJsonAsync("/api/notifications/unread-count"), "count"));
     }
 
@@ -83,7 +83,7 @@ public sealed class NotificationApiTests
         Assert.False(string.IsNullOrEmpty(Text(first[0], "title")));
         Assert.False(string.IsNullOrEmpty(Text(first[0], "link")));
         Assert.False(first[0].TryGetProperty("read", out var read) && read.GetBoolean());
-        Assert.InRange((DateTimeOffset.UtcNow - DateTimeOffset.Parse(Text(first[0], "createdAt"))).TotalMinutes, -1, 5);
+        Assert.InRange((DateTimeOffset.UtcNow - DateTimeOffset.Parse(Text(first[0], "createdAt"))).TotalMinutes, -10, 5); // the lower bound allows for VM clock drift
         Assert.Equal(1, Cents(await customer.Http.GetJsonAsync("/api/notifications/unread-count"), "count"));
 
         // Marking one read: the count drops, the item shows it, and an id that is not yours or does not exist is ignored (LLD 09 §5.4).
@@ -128,7 +128,7 @@ public sealed class NotificationApiTests
     // ---- the ticket and the hub (LLD 09 §5.1, §5.2, §6.3, §9; LLD 07 §5.1; N-04, NR-06) ----
 
     [Fact]
-    public async Task EachWsTicketIsNew()
+    public async Task EachWsTicketIsNew() // LLD 09 §5.1, §6.3 (single use)
     {
         Stack.Require();
         var customer = await Users.GoogleCustomerAsync();
@@ -151,7 +151,7 @@ public sealed class NotificationApiTests
         Assert.Equal("order.confirmed", Text(push, "type"));
         Assert.False(string.IsNullOrEmpty(Text(push, "title")));
         Assert.False(string.IsNullOrEmpty(Text(push, "link")));
-        Assert.InRange((DateTimeOffset.UtcNow - DateTimeOffset.Parse(Text(push, "createdAt"))).TotalMinutes, -1, 5);
+        Assert.InRange((DateTimeOffset.UtcNow - DateTimeOffset.Parse(Text(push, "createdAt"))).TotalMinutes, -10, 5); // the lower bound allows for VM clock drift
         Assert.Equal(["createdAt", "id", "link", "title", "type"], push.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal).ToArray());
         Assert.Equal(Id((await ConfirmationAsync(customer, 1))[0]), Text(push, "id")); // the pushed row is the stored one
     }
@@ -186,7 +186,7 @@ public sealed class NotificationApiTests
         var ticket = await TicketAsync(customer);
 
         Assert.Equal(403, await StatusAsync(ticket, "https://evil.example"));
-        Assert.Equal(403, await StatusAsync(ticket, "")); // no Origin at all
+        Assert.Equal(403, await StatusAsync(ticket, "")); // no Origin at all: doc-silent (LLD 09 §9 only says the Origin must be allowed; code treats a missing one as not allowed)
     }
 
     [Fact]
