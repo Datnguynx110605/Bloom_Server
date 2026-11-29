@@ -298,7 +298,7 @@ public sealed class FakesTests
         var (app, http) = await StartFakesAsync(receiver.Url, payFraction: "0");
         await using var _ = app;
         var id = (string)(await Json(await CreateSession(http, "k1", In(31))))["id"]!;
-        await http.PostAsync($"/v1/checkout/sessions/{id}/expire", null, Ct);
+        await http.PostAsync($"/v1/checkout/sessions/{id}/expire", new FormUrlEncodedContent([]), Ct); // the Stripe route reads a form, like Payment's client sends
 
         var response = await http.PostAsync($"/_e2e/stripe/sessions/{id}/pay", null, Ct);
 
