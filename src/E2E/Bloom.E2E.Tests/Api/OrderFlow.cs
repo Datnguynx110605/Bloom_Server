@@ -68,26 +68,31 @@ internal static class OrderFlow
     }
 
     /// <summary>
-    /// Waits until fulfillment lists the order's pack task (it arrives by message after <c>paid</c>), through <c>GET /api/admin/fulfillment/tasks</c>. Only the tests that cancel call it.
+    /// Waits until fulfillment lists the order's pack task with <paramref name="status"/> (it arrives by message after <c>paid</c>), through <c>GET /api/admin/fulfillment/tasks</c>, and returns it.
     /// The list is oldest first and shared with every test that pays, so the pending tasks are paged through, at most 10 pages of 100 per probe.
     /// </summary>
-    public static async Task WaitForPackTaskAsync(string orderId)
+    public static async Task<JsonElement> PackTaskAsync(string orderId, string status = "pending")
     {
         var admin = await Users.AdminAsync();
-        await Poll.UntilAsync(
-            async () =>
+        var found = await Poll.UntilAsync(
+            async Task<JsonElement?> () =>
             {
                 for (var page = 1; page <= 10; page++)
                 {
-                    var tasks = Items(await admin.Http.GetJsonAsync($"/api/admin/fulfillment/tasks?status=pending&page={page}&pageSize=100"));
-                    if (tasks.Any(t => Text(t, "orderId") == orderId)) return true;
+                    var tasks = Items(await admin.Http.GetJsonAsync($"/api/admin/fulfillment/tasks?status={status}&page={page}&pageSize=100"));
+                    var task = tasks.Where(t => Text(t, "orderId") == orderId).Cast<JsonElement?>().FirstOrDefault();
+                    if (task is not null) return task;
                     if (tasks.Length < 100) break;
                 }
-                return false;
+                return null;
             },
-            found => found,
-            $"fulfillment to list a pack task of order {orderId}");
+            task => task is not null,
+            $"fulfillment to list a {status} pack task of order {orderId}");
+        return found!.Value;
     }
+
+    /// <summary>Only the tests that cancel call it (owner item: LLD 05 §6.1, F-02).</summary>
+    public static async Task WaitForPackTaskAsync(string orderId) => await PackTaskAsync(orderId);
 
     public static async Task<JsonElement> PaidOrderAsync(Customer customer, Guid skuId, int quantity = 1, string? coupon = null) =>
         await PayAsync(customer, await PendingOrderAsync(customer, skuId, quantity, coupon));
