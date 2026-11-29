@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using Bloom.Inventory.Context;
 using Bloom.Inventory.Data;
 using Bloom.Inventory.Domain;
@@ -6,9 +7,16 @@ using Bloom.Inventory.V1;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
-using LedgerRow = Bloom.Inventory.Data.LedgerEntry;
 
 namespace Bloom.Inventory.Services;
+
+internal sealed record LedgerRow(
+    Guid Id, Guid SkuId, string EntryType, int DOnHand, int DReserved, int DCommitted, int DReturned, int DDamaged, int DLost, string RefType, Guid RefId, string Actor, DateTimeOffset CreatedAt)
+{
+    public static readonly Expression<Func<Data.LedgerEntry, LedgerRow>> Select = e => new(e.Id, e.SkuId, e.EntryType, e.DOnHand, e.DReserved, e.DCommitted, e.DReturned, e.DDamaged, e.DLost, e.RefType, e.RefId, e.Actor, e.CreatedAt);
+}
+
+internal sealed record SerialRow(string Serial, string? Imei, Guid SkuId, string Status, Guid? RefId, Guid ReceiptId, DateTimeOffset UpdatedAt);
 
 /// <summary>02-inventory §5.1 reads: role first (R7), then validation (R15, R19). No idempotency key and no write transaction.</summary>
 public sealed partial class WarehouseService
@@ -59,7 +67,7 @@ public sealed partial class WarehouseService
         if (request.From is { } from) entries = entries.Where(e => e.CreatedAt >= from.ToDateTimeOffset());
         if (request.To is { } to) entries = entries.Where(e => e.CreatedAt < to.ToDateTimeOffset());
 
-        var page = await entries.OrderByDescending(e => e.CreatedAt).ThenByDescending(e => e.Id).Skip(skip).Take(take).ToListAsync(ct);
+        var page = await entries.OrderByDescending(e => e.CreatedAt).ThenByDescending(e => e.Id).Skip(skip).Take(take).Select(LedgerRow.Select).ToListAsync(ct);
         var response = new GetLedgerResponse();
         response.Entries.AddRange(page.Select(ToView));
         return response;
@@ -69,7 +77,8 @@ public sealed partial class WarehouseService
     {
         Caller.From(context).RequireStaff(Caller.SerialReaders);
         var serial = Inputs.Serial(request.Serial, "serial");
-        var unit = await db.SerialUnits.AsNoTracking().SingleOrDefaultAsync(u => u.Serial == serial, context.CancellationToken)
+        var unit = await db.SerialUnits.AsNoTracking().Where(u => u.Serial == serial)
+            .Select(u => new SerialRow(u.Serial, u.Imei, u.SkuId, u.Status, u.RefId, u.ReceiptId, u.UpdatedAt)).SingleOrDefaultAsync(context.CancellationToken)
             ?? throw InventoryErrors.Error(InventoryErrors.NotFound, "No such serial.");
         return new SerialUnitView
         {
