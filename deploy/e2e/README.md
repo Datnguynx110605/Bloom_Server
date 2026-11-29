@@ -21,7 +21,8 @@ deploy/e2e/run.sh                                          # everything
 deploy/e2e/run.sh --filter "FullyQualifiedName~SmokeTests" # arguments go to `dotnet test`
 ```
 
-The script starts the stack (`up -d --build --wait`, once more if that fails), waits up to 90 s until the gateway answers an admin call
+The script builds the 11 images one at a time (`build <service>`; `up --build` builds in parallel and the builds race on the Dockerfile's shared
+NuGet cache mount), starts the stack (`up -d --wait`, once more if that fails), waits up to 90 s until the gateway answers an admin call
 (RabbitMQ needs about 70 s after a create), runs `dotnet test src/E2E/Bloom.E2E.Tests` with `BLOOM_E2E_URL=http://127.0.0.1:8088`, and exits
 with the test exit code. The first start builds the images (several minutes).
 

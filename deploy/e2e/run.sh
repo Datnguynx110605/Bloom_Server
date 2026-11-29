@@ -69,8 +69,15 @@ sys.exit("gateway not ready after 90 s (signed in: %s, last status: %d)" % (bool
 PY
 }
 
-# First start builds the images (several minutes). A worker may end unhealthy if RabbitMQ was not really ready: one more `up` fixes it (README).
-$COMPOSE up -d --build --wait || { echo "up failed; retrying once (RabbitMQ needs about 70 s after a create)" >&2; $COMPOSE up -d --wait || exit 1; }
+# Images are built one at a time: `up --build` builds them in parallel and they share the Dockerfile's BuildKit NuGet cache mount, so the
+# restores race ("Could not find file ... /root/.nuget/packages/..."). The first build takes several minutes; later runs hit the layer cache.
+BUILD_SERVICES=$($COMPOSE config --format json | python3 -I -c "import json, sys; print(*[n for n, s in json.load(sys.stdin)['services'].items() if 'build' in s])")
+[ -n "$BUILD_SERVICES" ] || { echo "no service with a build section found" >&2; exit 1; }
+for svc in $BUILD_SERVICES; do
+  $COMPOSE build "$svc" || { echo "build of $svc failed" >&2; exit 1; }
+done
+# A worker may end unhealthy if RabbitMQ was not really ready: one more `up` fixes it (README).
+$COMPOSE up -d --wait || { echo "up failed; retrying once (RabbitMQ needs about 70 s after a create)" >&2; $COMPOSE up -d --wait || exit 1; }
 wait_ready || exit 1
 
 BLOOM_E2E_URL=http://127.0.0.1:8088 dotnet test src/E2E/Bloom.E2E.Tests "$@"
