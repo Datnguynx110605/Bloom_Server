@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Web;
 
-namespace Bloom.E2E.Tests;
+namespace Bloom.E2E.Tests.Api;
 
 /// <summary>
 /// Identity routes through the gateway (LLD 06 §5, §6, §11; LLD 07 §5.1). Each test makes its own users and uses its own IP, because lockout
@@ -76,7 +76,7 @@ public sealed class IdentityApiTests
 
     [Theory]
     [MemberData(nameof(AdminRouteRows))]
-    public async Task AdminRoutesWithoutTokenAre401(string method, string path)
+    public async Task AdminRoutesWithoutTokenAre401(string method, string path) // LLD 07 §5.1, §5.3
     {
         Stack.Require();
         using var response = await Users.Anonymous().SendAsync(new HttpMethod(method), Fill(path), BodyFor(method));
@@ -87,10 +87,10 @@ public sealed class IdentityApiTests
     public async Task StaffCannotUseCustomerOnlyMeRoutes() // LLD 06 §5.1
     {
         Stack.Require();
-        var admin = await Users.AdminAsync();
+        var support = await Users.StaffAsync("support"); // not the shared admin: a regression must never touch it
         foreach (var (method, path) in CustomerOnlyRoutes)
         {
-            using var response = await admin.Http.SendAsync(new HttpMethod(method), Fill(path), BodyFor(method));
+            using var response = await support.Http.SendAsync(new HttpMethod(method), Fill(path), BodyFor(method));
             await response.ExpectErrorAsync(403, "ROLE_NOT_ALLOWED");
         }
     }
@@ -256,7 +256,7 @@ public sealed class IdentityApiTests
     {
         Stack.Require();
         var staff = await Users.StaffAsync("support");
-        var http = new Client(Users.AnonymousIp());
+        var http = new Client(Users.AnonymousIp()); // own IP: the shared staff pool IPs have a shared auth limit (10/min), which pre-sign-in calls would eat
         var first = await http.PostJsonAsync("/api/auth/sign-in", new { email = staff.Email, password = Users.Password });
         Assert.False(string.IsNullOrEmpty(first.GetProperty("mfaChallengeId").GetString()));
         Assert.False(first.TryGetProperty("accessToken", out _), "no tokens before the MFA code");
@@ -272,7 +272,7 @@ public sealed class IdentityApiTests
     {
         Stack.Require();
         var staff = await Users.StaffAsync("support");
-        var http = new Client(Users.AnonymousIp());
+        var http = new Client(Users.AnonymousIp()); // own IP: the shared staff pool IPs have a shared auth limit (10/min), which pre-sign-in calls would eat
         var first = await http.PostJsonAsync("/api/auth/sign-in", new { email = staff.Email, password = Users.Password });
         var challenge = first.GetProperty("mfaChallengeId").GetString();
         await (await http.SendAsync(HttpMethod.Post, "/api/auth/staff/mfa", new { mfaChallengeId = challenge, code = "000000" })).ExpectErrorAsync(401, "MFA_INVALID");
@@ -315,14 +315,26 @@ public sealed class IdentityApiTests
 
         await admin.Http.PostJsonAsync($"/api/admin/staff/members/{staff.Id}/reset-mfa");
         await (await AuthHelpers.RevokedAsync(staff.Http)).ExpectGatewayErrorAsync(401, "TOKEN_REVOKED");
-        var http = new Client(Users.AnonymousIp());
+        var http = new Client(Users.AnonymousIp()); // own IP: the shared staff pool IPs have a shared auth limit (10/min), which pre-sign-in calls would eat
         await (await http.SendAsync(HttpMethod.Post, "/api/auth/sign-in", new { email = staff.Email, password = Users.Password })).ExpectErrorAsync(401, "INVALID_CREDENTIALS");
 
         var link = await InvitationTokenAsync(staff.Email, firstToken);
         var secret = RandomNumberGenerator.GetString(Base32Alphabet, 32);
-        var reenrolled = await http.PostJsonAsync(
+        // A TOTP code is accepted once per account and 30 s step (LLD 06 §6.1), and the enrolment at accept used this step: wait one step and retry.
+        // A refused first code leaves the invitation usable (see InvitationAcceptRefusesBadInputAndAcceptsOnceOnly).
+        Task<HttpResponseMessage> Reenrol() => http.SendAsync(
+            HttpMethod.Post,
             "/api/auth/staff/invitations/accept",
             new { inviteToken = link, currentPassword = Users.Password, totpSecret = secret, totpCode = Users.TotpCode(secret, DateTimeOffset.UtcNow) });
+        var response = await Reenrol();
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            response.Dispose();
+            await Task.Delay(TimeSpan.FromSeconds(31 - DateTimeOffset.UtcNow.ToUnixTimeSeconds() % 30), TestContext.Current.CancellationToken);
+            response = await Reenrol();
+        }
+
+        var reenrolled = await Client.JsonAsync(response);
         http.Token = reenrolled.GetProperty("accessToken").GetString();
         Assert.Equal("support", (await http.GetJsonAsync("/api/me/profile")).GetProperty("role").GetString());
 
@@ -738,7 +750,7 @@ public sealed class IdentityApiTests
         await admin.Http.PostJsonAsync($"/api/admin/staff/members/{staff.Id}/deactivate"); // a no-op, still a success
 
         await (await AuthHelpers.RevokedAsync(staff.Http)).ExpectGatewayErrorAsync(401, "TOKEN_REVOKED");
-        var http = new Client(Users.AnonymousIp());
+        var http = new Client(Users.AnonymousIp()); // own IP: the shared staff pool IPs have a shared auth limit (10/min), which pre-sign-in calls would eat
         await (await http.SendAsync(HttpMethod.Post, "/api/auth/sign-in", new { email = staff.Email, password = Users.Password })).ExpectErrorAsync(401, "INVALID_CREDENTIALS");
         var listed = (await admin.Http.GetJsonAsync("/api/admin/staff/members")).GetProperty("staff").EnumerateArray().Single(m => m.GetProperty("email").GetString() == staff.Email);
         Assert.Equal("deactivated", listed.GetProperty("status").GetString());
@@ -848,8 +860,15 @@ public sealed class IdentityApiTests
     {
         var address = new Dictionary<string, object>
         {
-            ["label"] = "Home", ["recipient"] = "E2E Person", ["line1"] = "1 Market St", ["line2"] = "", ["city"] = "San Francisco",
-            ["state"] = "CA", ["zip"] = "94105", ["phone"] = "+14155550100", ["isDefault"] = false,
+            ["label"] = "Home",
+            ["recipient"] = "E2E Person",
+            ["line1"] = "1 Market St",
+            ["line2"] = "",
+            ["city"] = "San Francisco",
+            ["state"] = "CA",
+            ["zip"] = "94105",
+            ["phone"] = "+14155550100",
+            ["isDefault"] = false,
         };
         foreach (var (key, value) in overrides ?? []) address[key] = value;
         return address;

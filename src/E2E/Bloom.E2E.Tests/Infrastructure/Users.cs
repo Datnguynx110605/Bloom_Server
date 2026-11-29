@@ -177,10 +177,5 @@ public static class Users
     private static string Dotted(string prefix, int n) => $"{prefix}.{(n >> 8) & 255}.{n & 255}";
 
     /// <summary>The account id: the <c>sub</c> claim of an access token (LLD 06 §4.3).</summary>
-    private static Guid AccountId(string accessToken)
-    {
-        var payload = accessToken.Split('.')[1].Replace('-', '+').Replace('_', '/');
-        using var claims = JsonDocument.Parse(Convert.FromBase64String(payload.PadRight(payload.Length + (4 - payload.Length % 4) % 4, '=')));
-        return Guid.Parse(claims.RootElement.GetProperty("sub").GetString()!);
-    }
+    private static Guid AccountId(string accessToken) => Guid.Parse(AuthHelpers.Claim(accessToken, "sub"));
 }

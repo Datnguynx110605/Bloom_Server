@@ -5,7 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-namespace Bloom.E2E.Tests;
+namespace Bloom.E2E.Tests.Api;
 
 /// <summary>
 /// Gateway edges (LLD 07 §5.3, §6): health, CORS, request limits, token rejection, the <c>auth</c> rate limit and revocation.
