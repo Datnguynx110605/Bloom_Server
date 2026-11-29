@@ -26,6 +26,9 @@ public sealed class FulfillmentOptions
         if (!Uri.TryCreate(Inventory, UriKind.Absolute, out _)) throw Bad("Fulfillment:Inventory", "must be an absolute URL");
         Require("Fulfillment:Shippo:ApiKey", Shippo.ApiKey);
         Require("Fulfillment:Shippo:WebhookSecret", Shippo.WebhookSecret);
+        // P-6: on Unix "/v1" parses as the absolute URL file:///v1, so the scheme is checked too.
+        if (!Uri.TryCreate(Shippo.BaseUrl, UriKind.Absolute, out var shippo) || shippo.Scheme is not ("http" or "https"))
+            throw Bad("Fulfillment:Shippo:BaseUrl", "must be an absolute http or https URL");
         Require("Fulfillment:Shippo:Carrier", Shippo.Carrier);
         Require("Fulfillment:Shippo:StandardToken", Shippo.StandardToken);
         Require("Fulfillment:Shippo:ExpressToken", Shippo.ExpressToken);
@@ -63,6 +66,8 @@ public sealed class ShippoOptions
     /// <summary>Shippo service-level token of the <c>standard</c> shipping option, also used for return and ship-back labels.</summary>
     public string StandardToken { get; set; } = "";
     public string ExpressToken { get; set; } = "";
+    /// <summary>Absolute URL of the Shippo API, ending in <c>/</c>; the e2e stack points it at a fake.</summary>
+    public string BaseUrl { get; set; } = "https://api.goshippo.com/";
 }
 
 /// <summary>Ship-from address and return destination of every label.</summary>
