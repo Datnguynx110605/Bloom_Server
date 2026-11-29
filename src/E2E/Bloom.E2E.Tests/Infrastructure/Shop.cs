@@ -17,12 +17,12 @@ public static class Shop
         return (productId, skuId);
     }
 
-    /// <summary>A published launch of one new product and SKU that opens in <paramref name="opensIn"/> (01-launch §4.1: the release date is after the launch time).</summary>
+    /// <summary>A published launch of one new product and SKU that opens in <paramref name="opensIn"/> (01-launch §4.1: the release date is after the launch time). <paramref name="stock"/> 0 receives nothing.</summary>
     public static async Task<(Guid LaunchId, Guid ProductId, Guid SkuId)> LaunchAsync(
         Staff admin, int allocation, int purchaseLimit, int stock, TimeSpan opensIn, int admissionRate)
     {
         var (productId, skuId, _) = await CreateAsync(admin, 19900); // not published: the launch's stage drives its visibility
-        await ReceiveAsync(admin, skuId, stock);
+        if (stock > 0) await ReceiveAsync(admin, skuId, stock); // stock 0: the goods have not arrived yet (a pre-order flow)
         var launchTime = DateTime.UtcNow + opensIn; // counted after the product and stock exist; UTC, so it is written with a Z
         var launch = await SendAsync(admin, HttpMethod.Post, "/api/admin/launches", new { name = "e2e-launch-" + Users.UniqueSuffix(), launchTime, releaseDate = launchTime.AddDays(1), admissionRate });
         var id = launch.GetProperty("id").GetGuid();
