@@ -13,6 +13,15 @@ using Npgsql;
 
 namespace Bloom.Catalog.Services;
 
+/// <summary>Everything <c>AdminProduct</c> shows from the product row (all but the search vector).</summary>
+internal sealed record AdminProductRow(
+    Guid Id, Guid CategoryId, string Kind, string Name, string Slug, string DescriptionMd, string DescriptionHtml, string Specs, bool Serialized,
+    bool SerializedLocked, int CoverageMonths, string Status, Guid? LaunchId, string? LaunchStage, DateTimeOffset? PublishedAt, long? MinPriceCents,
+    int RatingSum, int RatingCount, long Version, DateTimeOffset UpdatedAt);
+
+internal sealed record AdminProductSummaryRow(
+    Guid Id, string Slug, string Name, string Kind, string Status, Guid CategoryId, string? LaunchStage, long Version, DateTimeOffset UpdatedAt, long? MinPriceCents);
+
 public sealed partial class AdminService
 {
     private const string ProductSlugIndex = "ux_products_slug";
@@ -159,7 +168,8 @@ public sealed partial class AdminService
         }
 
         var rows = await query.OrderByDescending(p => p.UpdatedAt).ThenBy(p => p.Id)
-            .Skip(skip).Take(size).ToListAsync(ct);
+            .Skip(skip).Take(size).Select(p => new AdminProductSummaryRow(
+                p.Id, p.Slug, p.Name, p.Kind, p.Status, p.CategoryId, p.LaunchStage, p.Version, p.UpdatedAt, p.MinPriceCents)).ToListAsync(ct);
         var response = new AdminListProductsResponse { Total = await query.CountAsync(ct) };
         response.Items.AddRange(rows.Select(p =>
         {
@@ -209,10 +219,15 @@ public sealed partial class AdminService
     /// <summary>The whole product as staff see it: every SKU and image, Markdown and HTML, plan eligibility.</summary>
     private async Task<AdminProduct> LoadProductAsync(Guid id, CancellationToken ct)
     {
-        var p = await db.Products.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct) ?? throw CatalogErrors.NotFoundError("Product");
+        var p = await db.Products.AsNoTracking().Where(x => x.Id == id).Select(x => new AdminProductRow(
+            x.Id, x.CategoryId, x.Kind, x.Name, x.Slug, x.DescriptionMd, x.DescriptionHtml, x.Specs, x.Serialized, x.SerializedLocked, x.CoverageMonths,
+            x.Status, x.LaunchId, x.LaunchStage, x.PublishedAt, x.MinPriceCents, x.RatingSum, x.RatingCount, x.Version, x.UpdatedAt))
+            .SingleOrDefaultAsync(ct) ?? throw CatalogErrors.NotFoundError("Product");
         var (options, valueIds) = await ProductOptions.LoadAsync(db, id, ct);
-        var skus = await db.Skus.AsNoTracking().Where(s => s.ProductId == id).OrderBy(s => s.Id).ToListAsync(ct);
-        var images = await db.ProductImages.AsNoTracking().Where(i => i.ProductId == id).OrderBy(i => i.Position).ThenBy(i => i.Id).ToListAsync(ct);
+        var skus = await db.Skus.AsNoTracking().Where(s => s.ProductId == id).OrderBy(s => s.Id)
+            .Select(s => new AdminSkuRow(s.Id, s.Code, s.PriceCents, s.Active, s.LaunchId, s.Version)).ToListAsync(ct);
+        var images = await db.ProductImages.AsNoTracking().Where(i => i.ProductId == id).OrderBy(i => i.Position).ThenBy(i => i.Id)
+            .Select(i => new ImageRow(i.Id, i.StorageKey, i.AltText, i.SkuId, i.Position, i.Status)).ToListAsync(ct);
         var eligible = await db.PlanEligibilities.AsNoTracking().Where(e => e.PlanProductId == id).Select(e => e.EligibleProductId).ToListAsync(ct);
 
         var result = new AdminProduct

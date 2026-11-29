@@ -15,6 +15,11 @@ using Sku = Bloom.Catalog.Data.Sku;
 
 namespace Bloom.Catalog.Services;
 
+internal sealed record AdminSkuRow(Guid Id, string Code, long PriceCents, bool Active, Guid? LaunchId, long Version)
+{
+    public static AdminSkuRow From(Sku s) => new(s.Id, s.Code, s.PriceCents, s.Active, s.LaunchId, s.Version);
+}
+
 public sealed partial class AdminService
 {
     private const string SkuCodeIndex = "ux_skus_code";
@@ -126,7 +131,7 @@ public sealed partial class AdminService
         await derived.RefreshAsync(productId);
         await InvalidateProductAsync(productId, product.Kind == ProductKinds.WarrantyPlan, ct);
         await tx.CommitAsync(ct);
-        return ToProto(row, chosen.OrderBy(v => types.Single(t => t.Id == v.OptionTypeId).Position).Select(v => v.Id));
+        return ToProto(AdminSkuRow.From(row), chosen.OrderBy(v => types.Single(t => t.Id == v.OptionTypeId).Position).Select(v => v.Id));
     }
 
     public override async Task<AdminSku> UpdateSku(UpdateSkuRequest request, ServerCallContext context)
@@ -227,12 +232,12 @@ public sealed partial class AdminService
         ?? throw CatalogErrors.NotFoundError("Product");
 
     private async Task<AdminSku> LoadSkuAsync(Sku sku, CancellationToken ct) =>
-        ToProto(sku, await db.SkuOptionValues.AsNoTracking().Where(l => l.SkuId == sku.Id)
+        ToProto(AdminSkuRow.From(sku), await db.SkuOptionValues.AsNoTracking().Where(l => l.SkuId == sku.Id)
             .Join(db.OptionValues, l => l.OptionValueId, v => v.Id, (l, v) => v)
             .Join(db.OptionTypes, v => v.OptionTypeId, t => t.Id, (v, t) => new { v.Id, t.Position })
             .OrderBy(x => x.Position).Select(x => x.Id).ToListAsync(ct));
 
-    private static AdminSku ToProto(Sku s, IEnumerable<Guid> optionValueIds) => new()
+    private static AdminSku ToProto(AdminSkuRow s, IEnumerable<Guid> optionValueIds) => new()
     {
         Id = s.Id.ToString(), Code = s.Code, PriceCents = s.PriceCents, Active = s.Active, LaunchId = s.LaunchId?.ToString() ?? "", Version = s.Version,
         OptionValueIds = { optionValueIds.Select(v => v.ToString()) },
