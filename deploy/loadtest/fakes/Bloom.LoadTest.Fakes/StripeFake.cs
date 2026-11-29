@@ -39,6 +39,12 @@ public sealed class StripeFake
 
     public int SessionsCreated { get { lock (_gate) return _sessions.Count; } }
 
+    /// <summary>The session as it is now, or null when unknown.</summary>
+    public Session? Find(string sessionId)
+    {
+        lock (_gate) return _sessions.FirstOrDefault(x => x.Id == sessionId) is { } s ? ToSession(s) : null;
+    }
+
     /// <summary>The customer pays: the session is <c>complete</c> / <c>paid</c> and a succeeded PaymentIntent of the session amount exists. Null when the session is no longer open.</summary>
     public Session? Pay(string sessionId)
     {
