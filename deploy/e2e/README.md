@@ -27,7 +27,7 @@ with the test exit code. The first start builds the images (several minutes).
 
 ## Cleanup
 
-`run.sh` always removes the stack when it ends, even on failure or Ctrl-C (`down -v --remove-orphans` in an `EXIT` trap): no containers,
+`run.sh` always removes the containers, networks and volumes when it ends, even on failure or Ctrl-C (`down -v --remove-orphans` in an `EXIT` trap): no containers,
 networks or volumes of the project `bloom-e2e` remain. To check:
 
 ```bash
@@ -35,8 +35,23 @@ docker ps -a --filter name=bloom-e2e
 docker volume ls --filter name=bloom-e2e
 ```
 
-The `bloom-lt-*` images it builds stay (they are shared with the load-test stack). If Docker is not reachable the script exits 2 with
-"start Colima".
+The images stay on purpose, so the next run skips the build. If Docker is not reachable the script exits 2 with "start Colima".
+
+### Remove images (when you are done for good)
+
+`run.sh` does not remove images. The stack builds these 11 images; they are named `bloom-lt-*` because the load-test stack uses the same
+names, so removing them also removes the load-test stack's images (it rebuilds them on its next start). Run after `run.sh` has finished:
+
+```bash
+docker image rm bloom-lt-migrate bloom-lt-fakes bloom-lt-gateway bloom-lt-identity bloom-lt-catalog bloom-lt-inventory \
+  bloom-lt-launch bloom-lt-order bloom-lt-payment bloom-lt-fulfillment bloom-lt-notification
+docker image ls 'bloom-lt-*'   # lists nothing
+```
+
+It may also leave base images it pulled: `mcr.microsoft.com/dotnet/sdk:10.0`, `mcr.microsoft.com/dotnet/aspnet:10.0`, `postgres:17.6`,
+`rabbitmq:4.1.4-management`, `redis:8.2.3`, `axllent/mailpit:v1.27.10`, `alpine/minio:RELEASE.2025-10-15T17-29-55Z`,
+`amazon/aws-cli:2.40.1` and `otel/opentelemetry-collector-contrib:0.140.0`. These are shared with the dev stack (`deploy/compose`) and the
+load-test stack, so remove them only if you do not use those either (`docker image rm <name>`).
 
 ## Tests without a stack
 

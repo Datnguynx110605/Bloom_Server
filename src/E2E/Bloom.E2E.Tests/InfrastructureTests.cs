@@ -27,6 +27,27 @@ public sealed class InfrastructureTests
         Assert.Equal(1, stub.Calls("/unkeyed"));
     }
 
+    // R4: staff clients share the admin bucket across parallel tests and wait out a 429; customers never do, so rate-limit tests see it.
+    [Fact]
+    public async Task StaffClientWaitsOut429CustomerDoesNot()
+    {
+        using var stub = new StubGateway(failuresPerPath: 1, failureStatus: 429);
+        var staff = new Client("100.127.255.2", null, stub.Uri) { WaitOutRateLimit = true };
+        var customer = new Client("100.64.0.2", null, stub.Uri);
+
+        using var staffGet = await staff.SendAsync(HttpMethod.Get, "/staff-get");
+        Assert.Equal(HttpStatusCode.OK, staffGet.StatusCode);
+        Assert.Equal(2, stub.Calls("/staff-get"));
+
+        using var staffPost = await staff.SendAsync(HttpMethod.Post, "/staff-post", new { a = 1 }); // a 429 never reached a service: any method may repeat
+        Assert.Equal(HttpStatusCode.OK, staffPost.StatusCode);
+        Assert.Equal(2, stub.Calls("/staff-post"));
+
+        using var customerGet = await customer.SendAsync(HttpMethod.Get, "/customer-get");
+        Assert.Equal(HttpStatusCode.TooManyRequests, customerGet.StatusCode);
+        Assert.Equal(1, stub.Calls("/customer-get"));
+    }
+
     // Review Focus 2
     [Fact]
     public async Task PollReportsLastValueOnTimeout()
@@ -53,16 +74,18 @@ public sealed class InfrastructureTests
     public void TotpMatchesRfc6238Vector() =>
         Assert.Equal("287082", Users.TotpCode("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", DateTimeOffset.FromUnixTimeSeconds(59)));
 
-    /// <summary>A loopback HTTP server that answers 504 to the first <c>failuresPerPath</c> calls of each path, then 200.</summary>
+    /// <summary>A loopback HTTP server that answers <c>failureStatus</c> (with <c>Retry-After: 0</c>) to the first <c>failuresPerPath</c> calls of each path, then 200.</summary>
     private sealed class StubGateway : IDisposable
     {
         private readonly HttpListener _listener = new();
         private readonly ConcurrentDictionary<string, int> _calls = new();
         private readonly int _failuresPerPath;
+        private readonly int _failureStatus;
 
-        public StubGateway(int failuresPerPath)
+        public StubGateway(int failuresPerPath, int failureStatus = 504)
         {
             _failuresPerPath = failuresPerPath;
+            _failureStatus = failureStatus;
             using var probe = new TcpListener(IPAddress.Loopback, 0);
             probe.Start();
             var port = ((IPEndPoint)probe.LocalEndpoint).Port;
@@ -94,7 +117,9 @@ public sealed class InfrastructureTests
                 }
 
                 var path = context.Request.Url!.AbsolutePath;
-                context.Response.StatusCode = _calls.AddOrUpdate(path, 1, (_, n) => n + 1) <= _failuresPerPath ? 504 : 200;
+                var failing = _calls.AddOrUpdate(path, 1, (_, n) => n + 1) <= _failuresPerPath;
+                context.Response.StatusCode = failing ? _failureStatus : 200;
+                if (failing) context.Response.Headers["Retry-After"] = "0";
                 context.Response.Close();
             }
         }

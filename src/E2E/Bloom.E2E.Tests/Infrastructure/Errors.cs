@@ -4,16 +4,28 @@ namespace Bloom.E2E.Tests;
 
 public static class Errors
 {
-    /// <summary>Asserts the HTTP status and the <c>bloom</c> <c>ErrorInfo</c> reason, and returns the <c>ErrorInfo</c> element (same contract as the order tests' <c>Api.cs</c>).</summary>
+    /// <summary>
+    /// Asserts the HTTP status and the <c>bloom</c> <c>ErrorInfo</c> reason, and returns the <c>ErrorInfo</c> element (same contract as the order tests'
+    /// <c>Api.cs</c>). A body that is not the expected error JSON fails with the raw body text.
+    /// </summary>
     public static async Task<JsonElement> ExpectErrorAsync(this HttpResponseMessage response, int status, string reason)
     {
         using (response)
         {
             var text = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
             Assert.True(status == (int)response.StatusCode, $"Expected HTTP {status} but got {(int)response.StatusCode}: {text}");
-            using var doc = JsonDocument.Parse(text);
-            var info = doc.RootElement.GetProperty("details").EnumerateArray()
-                .Single(d => d.GetProperty("@type").GetString() == "type.googleapis.com/google.rpc.ErrorInfo").Clone();
+            JsonElement info;
+            try
+            {
+                using var doc = JsonDocument.Parse(text);
+                info = doc.RootElement.GetProperty("details").EnumerateArray()
+                    .Single(d => d.GetProperty("@type").GetString() == "type.googleapis.com/google.rpc.ErrorInfo").Clone();
+            }
+            catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException)
+            {
+                throw new Xunit.Sdk.XunitException($"Expected HTTP {status} with reason {reason}, but the body is not a bloom error ({e.GetType().Name}): {text}");
+            }
+
             Assert.Equal("bloom", info.GetProperty("domain").GetString());
             Assert.Equal(reason, info.GetProperty("reason").GetString());
             return info;

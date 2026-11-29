@@ -12,6 +12,7 @@ namespace Bloom.E2E.Tests;
 public sealed class Client
 {
     private const int MaxRetries = 10;
+    private const int MaxRateLimitWaits = 60;
     private const string RefreshCookieName = "bloom_rt=";
 
     // UseCookies is off: the cookie is Secure and Path=/auth/refresh (LLD 06 §4.3), so a CookieContainer would never send it over http.
@@ -40,26 +41,45 @@ public sealed class Client
     internal TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>
+    /// Opt-in for staff clients, which share the admin rate-limit bucket (120/min) across parallel tests: a 429 is waited out for its
+    /// <c>Retry-After</c> (1 s when absent), at most 60 times, then returned. Off for customer and anonymous clients, so rate-limit tests see the 429.
+    /// A 429 is answered by the gateway before the request reaches a service, so repeating any method is safe.
+    /// </summary>
+    public bool WaitOutRateLimit { get; init; }
+
+    /// <summary>
     /// Sends one request. A 504 (a service answering its first call after a start can outlast the gateway's 5 s) is retried, at most 10 times
-    /// 1 s apart, but only when repeating is safe: a GET, or a request that carries an <c>Idempotency-Key</c>. Nothing else is retried.
+    /// 1 s apart, but only when repeating is safe: a GET, or a request that carries an <c>Idempotency-Key</c>. A 429 is waited out only when
+    /// <see cref="WaitOutRateLimit"/> is set. Nothing else is retried.
     /// </summary>
     public async Task<HttpResponseMessage> SendAsync(
         HttpMethod method, string path, object? body = null, Guid? idempotencyKey = null, IDictionary<string, string>? headers = null)
     {
         var safeToRepeat = method == HttpMethod.Get || idempotencyKey is not null || (headers?.ContainsKey("Idempotency-Key") ?? false);
         var cancel = TestContext.Current.CancellationToken;
-        for (var attempt = 0; ; attempt++)
+        for (int timeouts = 0, throttles = 0; ;)
         {
             using var request = Build(method, path, body, idempotencyKey, headers);
             var response = await Shared.SendAsync(request, cancel); // awaited, so the request outlives the send
-            if (response.StatusCode != HttpStatusCode.GatewayTimeout || !safeToRepeat || attempt >= MaxRetries)
+            TimeSpan wait;
+            if (response.StatusCode == HttpStatusCode.GatewayTimeout && safeToRepeat && timeouts < MaxRetries)
+            {
+                timeouts++;
+                wait = RetryDelay;
+            }
+            else if (response.StatusCode == HttpStatusCode.TooManyRequests && WaitOutRateLimit && throttles < MaxRateLimitWaits)
+            {
+                throttles++;
+                wait = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(1);
+            }
+            else
             {
                 KeepRefreshCookie(response);
                 return response;
             }
 
             response.Dispose();
-            await Task.Delay(RetryDelay, cancel);
+            await Task.Delay(wait, cancel);
         }
     }
 

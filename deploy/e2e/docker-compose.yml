@@ -2,7 +2,7 @@
 #   docker compose -p bloom-e2e --env-file deploy/loadtest/loadtest.env \
 #     -f deploy/compose/docker-compose.yml -f deploy/loadtest/docker-compose.yml -f deploy/e2e/docker-compose.yml up -d --build --wait
 # Normally started only by deploy/e2e/run.sh. Same stack as the load test, tuned for correctness tests, not for a CPU budget:
-# no CPU caps (the Docker VM is small and the tests are sequential), memory limits unchanged, the heavy observability backends off,
+# no CPU caps (the load-test caps are a measurement budget, not a limit the tests need; test classes run in parallel on the Docker VM), memory limits unchanged, the heavy observability backends off,
 # Shippo and Stripe served by the fakes, and the ports the tests need published on loopback.
 
 services:

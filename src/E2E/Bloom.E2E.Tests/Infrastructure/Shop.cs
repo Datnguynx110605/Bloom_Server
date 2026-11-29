@@ -1,4 +1,3 @@
-using System.Net;
 using System.Text.Json;
 
 namespace Bloom.E2E.Tests;
@@ -65,16 +64,7 @@ public static class Shop
         }
     }
 
-    /// <summary>The admin's calls share one rate-limit bucket (120/min, burst 60), so a 429 is waited out for its <c>Retry-After</c>, as the k6 scripts do.</summary>
-    private static async Task<JsonElement> SendAsync(Staff admin, HttpMethod method, string path, object? body = null, Guid? idempotencyKey = null)
-    {
-        for (var attempt = 0; ; attempt++)
-        {
-            var response = await admin.Http.SendAsync(method, path, body, idempotencyKey);
-            if (response.StatusCode != HttpStatusCode.TooManyRequests || attempt >= 60) return await Client.JsonAsync(response);
-            var wait = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(1);
-            response.Dispose();
-            await Task.Delay(wait, TestContext.Current.CancellationToken);
-        }
-    }
+    // The admin's calls share one rate-limit bucket (120/min, burst 60); Users.AdminAsync's client waits out a 429 (Client.WaitOutRateLimit).
+    private static async Task<JsonElement> SendAsync(Staff admin, HttpMethod method, string path, object? body = null, Guid? idempotencyKey = null) =>
+        await Client.JsonAsync(await admin.Http.SendAsync(method, path, body, idempotencyKey));
 }

@@ -13,6 +13,7 @@ public sealed record Staff(Client Http, Guid Id, string Email, string Role, stri
     /// <summary>
     /// Signs in again with password and TOTP code and puts the new access token in <see cref="Http"/>. Two staff sign-ins inside one 30 s step
     /// can be refused as a TOTP replay: then it waits for the next step and retries once (as <c>adminToken()</c> in deploy/loadtest/k6/lib/auth.js).
+    /// Staff clients made by <see cref="Users"/> wait out 429 (<see cref="Client.WaitOutRateLimit"/>), so does this sign-in.
     /// </summary>
     public async Task SignInAsync()
     {
@@ -87,7 +88,7 @@ public static class Users
         {
             if (_admin is null || DateTimeOffset.UtcNow - _adminSignedInAt > TimeSpan.FromMinutes(10))
             {
-                var http = new Client(AdminIp);
+                var http = new Client(AdminIp) { WaitOutRateLimit = true };
                 var email = Stack.Env("LT_ADMIN_EMAIL");
                 var totp = Stack.Env("LT_ADMIN_TOTP_BASE32");
                 http.Token = await SignInStaffAsync(http, email, Stack.Env("LT_ADMIN_PASSWORD"), totp);
@@ -95,7 +96,7 @@ public static class Users
                 _adminSignedInAt = DateTimeOffset.UtcNow;
             }
 
-            return _admin with { Http = new Client(AdminIp, _admin.Http.Token) };
+            return _admin with { Http = new Client(AdminIp, _admin.Http.Token) { WaitOutRateLimit = true } };
         }
         finally
         {
@@ -114,7 +115,7 @@ public static class Users
         await admin.Http.PostJsonAsync("/api/admin/staff/invitations", new { email, role });
         var invitation = (await Mailpit.WaitForAsync(email, "invited")).ExtractLink("/staff/invitation");
         var secret = RandomNumberGenerator.GetString(Base32Alphabet, 32); // 160 bits, the minimum the identity service accepts
-        var http = new Client(StaffIp());
+        var http = new Client(StaffIp()) { WaitOutRateLimit = true };
         var accepted = await http.PostJsonAsync(
             "/api/auth/staff/invitations/accept",
             new
