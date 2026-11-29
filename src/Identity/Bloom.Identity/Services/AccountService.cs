@@ -17,9 +17,15 @@ using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Account = Bloom.Identity.Data.Account;
-using AddressRow = Bloom.Identity.Data.Address;
 
 namespace Bloom.Identity.Services;
+
+internal sealed record MeRow(Guid Id, string Type, string? EmailDisplay, string EmailNormalized, string? Name, string? Role, bool GoogleLinked, bool HasPassword);
+
+internal sealed record AddressRow(Guid Id, long Version, string? Label, string Recipient, string Line1, string? Line2, string City, string State, string Zip, string? Phone, bool IsDefault)
+{
+    public static AddressRow From(Data.Address a) => new(a.Id, a.Version, a.Label, a.Recipient, a.Line1, a.Line2, a.City, a.State, a.Zip, a.Phone, a.IsDefault);
+}
 
 /// <summary>LLD 06-identity §3 component <c>Account</c>: the signed-in caller's own account.</summary>
 public sealed class AccountService(
@@ -30,15 +36,19 @@ public sealed class AccountService(
 
     public override async Task<GetMeResponse> GetMe(Empty request, ServerCallContext context)
     {
-        var account = await LoadAsync(TrustedCaller.From(context), context);
+        var caller = TrustedCaller.From(context);
+        var account = await db.Accounts.AsNoTracking().Where(a => a.Id == caller.UserId)
+            .Select(a => new MeRow(a.Id, a.Type, a.EmailDisplay, a.EmailNormalized, a.Name, a.Role, a.GoogleSub != null, a.PasswordHash != null))
+            .SingleOrDefaultAsync(context.CancellationToken)
+            ?? throw IdentityErrors.Error(IdentityErrors.NotFound, "No such account.");
         var me = new GetMeResponse
         {
             AccountId = account.Id.ToString("D"),
             Type = account.Type,
             Email = account.EmailDisplay ?? account.EmailNormalized,
             Name = account.Name ?? "",
-            GoogleLinked = account.GoogleSub is not null,
-            HasPassword = account.PasswordHash is not null,
+            GoogleLinked = account.GoogleLinked,
+            HasPassword = account.HasPassword,
         };
         if (account.Role is not null) me.Role = account.Role;
         return me;
@@ -110,7 +120,8 @@ public sealed class AccountService(
     public override async Task<ListAddressesResponse> ListAddresses(Empty request, ServerCallContext context)
     {
         var caller = TrustedCaller.From(context).RequireCustomer();
-        var rows = await db.Addresses.AsNoTracking().Where(a => a.AccountId == caller.UserId).OrderBy(a => a.Id).ToListAsync(context.CancellationToken);
+        var rows = await db.Addresses.AsNoTracking().Where(a => a.AccountId == caller.UserId).OrderBy(a => a.Id)
+            .Select(a => new AddressRow(a.Id, a.Version, a.Label, a.Recipient, a.Line1, a.Line2, a.City, a.State, a.Zip, a.Phone, a.IsDefault)).ToListAsync(context.CancellationToken);
         return new ListAddressesResponse { Addresses = { rows.Select(ToMessage) } };
     }
 
@@ -129,7 +140,7 @@ public sealed class AccountService(
 
         // One transaction: the default flag clears the other rows with ExecuteUpdate (plan I29).
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var stored = new AddressRow
+        var stored = new Data.Address
         {
             Id = Guid.CreateVersion7(), AccountId = caller.UserId, Label = label, Recipient = recipient, Line1 = line1, Line2 = line2,
             City = city, State = state, Zip = zip, Phone = phone, IsDefault = request.IsDefault,
@@ -163,7 +174,7 @@ public sealed class AccountService(
                 IdentityErrors.NotFound, ct);
         }
         await tx.CommitAsync(ct);
-        return ToMessage(stored);
+        return ToMessage(AddressRow.From(stored));
     }
 
     public override async Task<Empty> DeleteAddress(DeleteAddressRequest request, ServerCallContext context)
