@@ -429,6 +429,8 @@ public sealed class OrderApiTests
 
         var checkout = await PendingOrderAsync(customer, sku);
         var bp = Cents(await GetOrderAsync(customer, Text(checkout, "orderId")), "taxRateBp");
+        Assert.Equal(825, bp); // the configured rate (appsettings Order:TaxRateBasisPoints): it makes 200 cents exactly half a cent
+        Assert.Equal(17, Cents(checkout, "taxCents")); // 16.5 rounds up; banker's rounding would give 16
         Assert.Equal((200 * bp + 5_000) / 10_000, Cents(checkout, "taxCents"));
         Assert.Equal(200 + Cents(checkout, "taxCents"), Cents(checkout, "totalCents"));
     }
@@ -564,7 +566,12 @@ public sealed class OrderApiTests
 
         // The winner pays and cancels: the use is restored (PRM-R10), so the third customer can have it.
         var paid = await PayAsync(winner, winning);
+        await WaitForPackTaskAsync(Text(paid, "id")); // owner item: Fulfillment CancelPackTask can answer PACKING_STARTED for a task created between its UPDATE and status read (LLD 05 §6.1, F-02); waiting here keeps this test deterministic
         await winner.Http.PostJsonAsync($"/api/orders/{Text(paid, "id")}/cancel", new { version = (await GetOrderAsync(winner, Text(paid, "id"))).GetProperty("version") });
+        await Poll.UntilAsync(
+            async () => Items(await admin.Http.GetJsonAsync("/api/admin/coupons?pageSize=100"), "items").Where(c => Id(c) == Id(single)).ToArray(),
+            found => found.Length == 1 && Cents(found[0], "usesCount") == 0,
+            "the cancelled order's coupon use to be restored");
         await CheckoutAsync(customers[2], coupon: code);
 
         await SetLineAsync(customers[0], sku, 1); // a paid order takes its items out of the cart
@@ -672,6 +679,7 @@ public sealed class OrderApiTests
         var paid = await PaidOrderAsync(customer, sku, 1);
         var orderId = Text(paid, "id");
         var second = await PaidOrderAsync(customer, sku, 1); // stock is now 0
+        await WaitForPackTaskAsync(orderId); // owner item: Fulfillment CancelPackTask can answer PACKING_STARTED for a task created between its UPDATE and status read (LLD 05 §6.1, F-02); waiting here keeps this test deterministic
         await SetLineAsync(other, sku, 1);
         Assert.True(Assert.Single(Items(await other.Http.GetJsonAsync("/api/cart"), "lines")).GetProperty("outOfStock").GetBoolean());
 
@@ -757,6 +765,7 @@ public sealed class OrderApiTests
         var paid = await PaidOrderAsync(customer, sku, 1);
         var pending = await PendingOrderAsync(customer, sku, 1);
         var path = $"/api/admin/orders/{Text(paid, "id")}/cancel";
+        await WaitForPackTaskAsync(Text(paid, "id")); // owner item: Fulfillment CancelPackTask can answer PACKING_STARTED for a task created between its UPDATE and status read (LLD 05 §6.1, F-02); waiting here keeps this test deterministic
         var pendingVersion = (await GetOrderAsync(customer, Text(pending, "orderId"))).GetProperty("version");
         paid = await GetOrderAsync(customer, Text(paid, "id")); // the version as it is now
 

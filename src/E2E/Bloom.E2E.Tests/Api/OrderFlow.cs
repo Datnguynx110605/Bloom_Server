@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Npgsql;
 
 namespace Bloom.E2E.Tests;
 
@@ -64,31 +63,30 @@ internal static class OrderFlow
     /// <summary>Pays the checkout's Stripe session through the fake and waits for the webhook to make the order <c>paid</c> (CHK-R12).</summary>
     public static async Task<JsonElement> PayAsync(Customer customer, JsonElement checkout)
     {
-        var orderId = checkout.GetProperty("orderId").GetString()!;
         await Fakes.PayAsync(SessionId(checkout));
-        var paid = await WaitForStatusAsync(customer, orderId, "paid");
-        await WaitForPackTaskAsync(orderId);
-        return paid;
+        return await WaitForStatusAsync(customer, checkout.GetProperty("orderId").GetString()!, "paid");
     }
 
     /// <summary>
-    /// Waits until fulfillment has the order's pack task (it arrives by message after <c>paid</c>). A cancel that reaches fulfillment first leaves a marker, as designed (LLD 05 §6.1, F-02),
-    /// but <c>CancelPackTask</c> can answer <c>PACKING_STARTED</c> for a task that is only <c>pending</c> when the task is inserted between its update and its status read, so the cancelling tests wait.
-    /// The one white-box read of this helper: no HTTP route lists a pack task by order.
+    /// Waits until fulfillment lists the order's pack task (it arrives by message after <c>paid</c>), through <c>GET /api/admin/fulfillment/tasks</c>. Only the tests that cancel call it.
+    /// The list is oldest first and shared with every test that pays, so the pending tasks are paged through, at most 10 pages of 100 per probe.
     /// </summary>
     public static async Task WaitForPackTaskAsync(string orderId)
     {
-        var cancel = TestContext.Current.CancellationToken;
-        await using var connection = new NpgsqlConnection(Stack.Postgres("bloom_fulfillment"));
-        await connection.OpenAsync(cancel);
+        var admin = await Users.AdminAsync();
         await Poll.UntilAsync(
             async () =>
             {
-                await using var command = new NpgsqlCommand("SELECT count(*) FROM pack_tasks WHERE ref_id = $1", connection) { Parameters = { new NpgsqlParameter { Value = Guid.Parse(orderId) } } };
-                return (long)(await command.ExecuteScalarAsync(cancel))!;
+                for (var page = 1; page <= 10; page++)
+                {
+                    var tasks = Items(await admin.Http.GetJsonAsync($"/api/admin/fulfillment/tasks?status=pending&page={page}&pageSize=100"));
+                    if (tasks.Any(t => Text(t, "orderId") == orderId)) return true;
+                    if (tasks.Length < 100) break;
+                }
+                return false;
             },
-            count => count == 1,
-            $"fulfillment to receive order {orderId}");
+            found => found,
+            $"fulfillment to list a pack task of order {orderId}");
     }
 
     public static async Task<JsonElement> PaidOrderAsync(Customer customer, Guid skuId, int quantity = 1, string? coupon = null) =>

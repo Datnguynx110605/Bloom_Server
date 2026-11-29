@@ -2,7 +2,6 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Npgsql;
 using static Bloom.E2E.Tests.OrderFlow;
 
 namespace Bloom.E2E.Tests.Api;
@@ -10,8 +9,8 @@ namespace Bloom.E2E.Tests.Api;
 /// <summary>
 /// The staff payment view and the Stripe webhook through the gateway (LLD 04 §5, §6.2, §11; LLD 07 §5.1). Payments are made by the checkout of the order service and paid by the
 /// fake Stripe (<see cref="Fakes.PayAsync"/>), which delivers a signed <c>checkout.session.completed</c> to the gateway; the other events are signed here with
-/// <c>LT_STRIPE_WEBHOOK_SECRET</c> (header <c>t=unix,v1=hex HMAC-SHA256 of "t.body"</c>). "Nothing stored" is checked with a read of <c>provider_events</c>, the one white-box read
-/// of this class, because the webhook answers 400 with no body.
+/// <c>LT_STRIPE_WEBHOOK_SECRET</c> (header <c>t=unix,v1=hex HMAC-SHA256 of "t.body"</c>). A refused webhook is proved through <c>GET /api/admin/payments/{order_id}</c>: a paying
+/// event for a real open payment leaves it open. One effect for a duplicate (BI-03) is proved by the payment and order versions and the single <c>paid</c> history row. The database is never read.
 ///
 /// Not reachable black-box, so not tested here:
 /// - <c>CreatePayment</c> and its errors (<c>PAYMENT_EXISTS_DIFFERENT_AMOUNT</c>, <c>PAYMENT_CREATE_IN_PROGRESS</c>, <c>PROVIDER_UNAVAILABLE</c>, <c>VALIDATION_FAILED</c> of its input; P-02): internal gRPC with no HTTP route.
@@ -116,6 +115,7 @@ public sealed class PaymentApiTests
         var (_, sku) = await Shop.ProductAsync(admin);
         var paid = await PaidOrderAsync(customer, sku, 1);
         var orderId = Text(paid, "id");
+        await WaitForPackTaskAsync(orderId); // owner item: Fulfillment CancelPackTask can answer PACKING_STARTED for a task created between its UPDATE and status read (LLD 05 §6.1, F-02); waiting here keeps this test deterministic
         await customer.Http.PostJsonAsync($"/api/orders/{orderId}/cancel", new { version = (await GetOrderAsync(customer, orderId)).GetProperty("version") });
 
         var view = await Poll.UntilAsync(
@@ -141,40 +141,54 @@ public sealed class PaymentApiTests
     [InlineData("tampered")]
     [InlineData("garbage")]
     [InlineData("no-signature-part")]
-    public async Task WebhookWithABadSignatureIs400AndStoresNothing(string what) // P-04, PR-03, LLD 04 §6.2 step 1
+    public async Task WebhookWithABadSignatureIs400AndChangesNothing(string what) // P-04, PR-03, LLD 04 §6.2 step 1: a paying event for a real open payment must not pay it
     {
         Stack.Require();
-        var eventId = "evt_e2e_" + Users.UniqueSuffix();
-        var body = EventJson(eventId, "e2e.test", new { });
+        var (customer, orderId, paymentId) = await OpenPaymentAsync();
+        var paying = CompletedJson(paymentId);
+        var harmless = EventJson("evt_e2e_" + Users.UniqueSuffix(), "e2e.test", new { });
         var secret = Stack.Env("LT_STRIPE_WEBHOOK_SECRET");
         (string Sent, string? Signature) request = what switch
         {
-            "missing" => (body, null),
-            "wrong-secret" => (body, Sign(body, "whsec_not_the_secret", DateTimeOffset.UtcNow)),
-            "stale" => (body, Sign(body, secret, DateTimeOffset.UtcNow.AddMinutes(-10))), // outside the 5-minute tolerance
-            "tampered" => (EventJson(eventId, "e2e.other", new { }), Sign(body, secret, DateTimeOffset.UtcNow)),
-            "garbage" => (body, "not-a-signature"),
-            "no-signature-part" => (body, "t=" + DateTimeOffset.UtcNow.ToUnixTimeSeconds()),
+            "missing" => (paying, null),
+            "wrong-secret" => (paying, Sign(paying, "whsec_not_the_secret", DateTimeOffset.UtcNow)),
+            "stale" => (paying, Sign(paying, secret, DateTimeOffset.UtcNow.AddMinutes(-10))), // outside the 5-minute tolerance
+            "tampered" => (paying, Sign(harmless, secret, DateTimeOffset.UtcNow)), // signed for another body
+            "garbage" => (paying, "not-a-signature"),
+            "no-signature-part" => (paying, "t=" + DateTimeOffset.UtcNow.ToUnixTimeSeconds()),
             _ => throw new ArgumentOutOfRangeException(nameof(what)),
         };
 
         using var response = await PostWebhookAsync(request.Sent, request.Signature);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Equal(0, await StoredEventsAsync(eventId));
+        await AssertStillOpenAsync(customer, orderId);
     }
 
     [Theory]
-    [InlineData("not json at all")]
-    [InlineData("[]")]
-    [InlineData("""{"id":"evt_e2e_nocreated","type":"e2e.test"}""")]
-    [InlineData("""{"id":42,"type":"e2e.test","created":1}""")]
-    [InlineData("""{"id":"evt_e2e_stringcreated","type":"e2e.test","created":"1"}""")]
-    public async Task ValidlySignedBodyThatIsNotAStripeEventIs400(string body) // LLD 04 §6.2 step 1
+    [InlineData("not-json")]
+    [InlineData("array")]
+    [InlineData("no-created")]
+    [InlineData("numeric-id")]
+    [InlineData("string-created")]
+    public async Task ValidlySignedBodyThatIsNotAStripeEventIs400AndChangesNothing(string what) // LLD 04 §6.2 step 1
     {
         Stack.Require();
+        var (customer, orderId, paymentId) = await OpenPaymentAsync();
+        object session = new { id = "cs_e2e_" + Users.UniqueSuffix(), payment_status = "paid", payment_intent = "pi_e2e", metadata = new { payment_id = paymentId } };
+        var type = "checkout.session.completed";
+        var body = what switch
+        {
+            "not-json" => "not json at all",
+            "array" => "[]",
+            "no-created" => JsonSerializer.Serialize(new { id = "evt_e2e_" + Users.UniqueSuffix(), type, data = new { @object = session } }),
+            "numeric-id" => JsonSerializer.Serialize(new { id = 42, type, created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), data = new { @object = session } }),
+            "string-created" => JsonSerializer.Serialize(new { id = "evt_e2e_" + Users.UniqueSuffix(), type, created = "1", data = new { @object = session } }),
+            _ => throw new ArgumentOutOfRangeException(nameof(what)),
+        };
+
         using var response = await PostWebhookAsync(body, Sign(body, Stack.Env("LT_STRIPE_WEBHOOK_SECRET"), DateTimeOffset.UtcNow));
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Equal(0, await StoredEventsAsync("evt_e2e_nocreated") + await StoredEventsAsync("evt_e2e_stringcreated"));
+        await AssertStillOpenAsync(customer, orderId);
     }
 
     [Fact]
@@ -187,19 +201,17 @@ public sealed class PaymentApiTests
     }
 
     [Fact]
-    public async Task SignedEventsAreStoredOnceAndADuplicateIsAcknowledged() // P-03, PR-03, BI-03, LLD 04 §6.2 steps 2-4: an event with no record is stored only
+    public async Task SignedEventWithNoRecordAndItsDuplicateAreBothAnswered200() // P-03, PR-03, LLD 04 §6.2 steps 2-4: an event with no record is stored only, a duplicate is 200
     {
         Stack.Require();
-        var eventId = "evt_e2e_" + Users.UniqueSuffix();
-        // A completed session of a payment that does not exist: nothing to apply, so it is stored only and answered 200.
-        var body = EventJson(eventId, "checkout.session.completed", new { id = "cs_e2e", payment_status = "paid", payment_intent = "pi_e2e", metadata = new { payment_id = Guid.NewGuid() } });
+        // A completed session of a payment that does not exist: nothing to apply, so it is answered 200.
+        var body = CompletedJson(Guid.NewGuid().ToString());
         var signature = Sign(body, Stack.Env("LT_STRIPE_WEBHOOK_SECRET"), DateTimeOffset.UtcNow);
 
         using var first = await PostWebhookAsync(body, signature);
         Assert.Equal(HttpStatusCode.OK, first.StatusCode);
         using var again = await PostWebhookAsync(body, signature);
         Assert.Equal(HttpStatusCode.OK, again.StatusCode);
-        Assert.Equal(1, await StoredEventsAsync(eventId));
     }
 
     [Fact]
@@ -218,7 +230,6 @@ public sealed class PaymentApiTests
         await Fakes.ReplayWebhookAsync(sessionId); // the same event id (evt_test_{session}) again, twice
         await Fakes.ReplayWebhookAsync(sessionId);
 
-        Assert.Equal(1, await StoredEventsAsync($"evt_test_{sessionId}"));
         var after = (await admin.Http.GetJsonAsync($"/api/admin/payments/{orderId}")).GetProperty("payment");
         Assert.Equal("succeeded", Text(after, "status"));
         Assert.Equal(Cents(before, "version"), Cents(after, "version")); // the payment changed once
@@ -307,13 +318,26 @@ public sealed class PaymentApiTests
         return await Raw.SendAsync(request, TestContext.Current.CancellationToken);
     }
 
-    /// <summary>How many rows <c>provider_events</c> of the payment database holds for the Stripe event id (PR-03: one per event).</summary>
-    private static async Task<long> StoredEventsAsync(string eventId)
+    /// <summary>A paid <c>checkout.session.completed</c> of the payment, as Stripe would send it.</summary>
+    private static string CompletedJson(string paymentId) =>
+        EventJson("evt_e2e_" + Users.UniqueSuffix(), "checkout.session.completed", new { id = "cs_e2e_" + Users.UniqueSuffix(), payment_status = "paid", payment_intent = "pi_e2e", metadata = new { payment_id = paymentId } });
+
+    /// <summary>A checkout whose payment is open and whose order is pending; a refused webhook must leave both so.</summary>
+    private static async Task<(Customer Customer, string OrderId, string PaymentId)> OpenPaymentAsync()
     {
-        var cancel = TestContext.Current.CancellationToken;
-        await using var connection = new NpgsqlConnection(Stack.Postgres("bloom_payment"));
-        await connection.OpenAsync(cancel);
-        await using var command = new NpgsqlCommand("SELECT count(*) FROM provider_events WHERE event_id = $1", connection) { Parameters = { new NpgsqlParameter { Value = eventId } } };
-        return (long)(await command.ExecuteScalarAsync(cancel))!;
+        var admin = await Users.AdminAsync();
+        var customer = await Users.GoogleCustomerAsync();
+        var (_, sku) = await Shop.ProductAsync(admin);
+        var orderId = Text(await PendingOrderAsync(customer, sku, 1), "orderId");
+        var paymentId = Text((await admin.Http.GetJsonAsync($"/api/admin/payments/{orderId}")).GetProperty("payment"), "id");
+        return (customer, orderId, paymentId);
+    }
+
+    /// <summary>The payment is still <c>open</c> and the order <c>pending_payment</c> (a paid order is only asynchronous, so the payment is the strict check).</summary>
+    private static async Task AssertStillOpenAsync(Customer customer, string orderId)
+    {
+        var admin = await Users.AdminAsync();
+        Assert.Equal("open", Text((await admin.Http.GetJsonAsync($"/api/admin/payments/{orderId}")).GetProperty("payment"), "status"));
+        Assert.Equal("pending_payment", Text(await GetOrderAsync(customer, orderId), "status"));
     }
 }
