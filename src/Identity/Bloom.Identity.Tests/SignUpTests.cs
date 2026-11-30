@@ -39,8 +39,8 @@ public class SignUpTests(Containers containers)
 
     private static string WrongCode(string code) => ((int.Parse(code) + 1) % 1_000_000).ToString("D6");
 
-    private async Task DeleteCooldownAsync(string email) =>
-        await containers.Redis.GetDatabase().KeyDeleteAsync($"code:cooldown:{email}:signup");
+    private static async Task DeleteCooldownAsync(TestIdentity t, string email) =>
+        await t.Redis.KeyDeleteAsync($"code:cooldown:{email}:signup");
 
     private static async Task<Account?> AccountAsync(TestIdentity t, string normalizedEmail)
     {
@@ -188,7 +188,7 @@ public class SignUpTests(Containers containers)
         var email = NewEmail();
         await StartAsync(t, email);
         var oldCode = await Outbox.LatestCodeAsync(t, email, "signup");
-        await DeleteCooldownAsync(email);
+        await DeleteCooldownAsync(t, email);
         await StartAsync(t, email);
         var newCode = await Outbox.LatestCodeAsync(t, email, "signup");
         Assert.SkipWhen(oldCode == newCode, "the two random codes collided");
@@ -207,10 +207,10 @@ public class SignUpTests(Containers containers)
         await (await StartAsync(t, email)).ExpectErrorAsync(429, "CODE_RATE_LIMITED");
         for (var i = 2; i <= 5; i++)
         {
-            await DeleteCooldownAsync(email);
+            await DeleteCooldownAsync(t, email);
             Assert.Equal(HttpStatusCode.OK, (await StartAsync(t, email)).StatusCode);
         }
-        await DeleteCooldownAsync(email);
+        await DeleteCooldownAsync(t, email);
         await (await StartAsync(t, email)).ExpectErrorAsync(429, "CODE_RATE_LIMITED");
         Assert.Equal(5, (await Outbox.EnvelopesAsync(t, IdentityMessages.VerificationCode)).Count);
     }

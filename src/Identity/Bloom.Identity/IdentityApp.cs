@@ -12,13 +12,14 @@ using Bloom.Identity.Sessions;
 using Bloom.Identity.Worker;
 using Bloom.Order.Contracts;
 using Bloom.Shared;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Observability;
+using Bloom.Shared.Persistence;
 using Google.Protobuf.Reflection;
 using Google.Rpc;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using StackExchange.Redis;
 
 namespace Bloom.Identity;
 
@@ -43,7 +44,9 @@ public static class IdentityApp
         builder.Services.AddSingleton(options);
         builder.Services.TryAddSingleton(TimeProvider.System); // tests register a fake first (plan I3)
         builder.Services.AddSingleton<IdentityMetrics>();
-        builder.Services.AddDbContext<IdentityDbContext>(o => o.UseNpgsql(options.Database));
+        builder.Services.AddSingleton<AfterCommitInterceptor>();
+        builder.Services.AddDbContext<IdentityDbContext>((sp, o) => o.UseNpgsql(options.Database).AddInterceptors(sp.GetRequiredService<AfterCommitInterceptor>()));
+        builder.Services.AddSingleton(_ => BloomRedis.Connect(options.Redis)).AddBloomReadCache(); // both modes: AuditConsumer drops the audit pages
         var bloom = builder.Services.AddBloom<IdentityDbContext>(o =>
         {
             o.ServiceName = "identity";
@@ -76,12 +79,6 @@ public static class IdentityApp
             builder.Services.AddSingleton(new CodeHasher(options.CodePepperBytes));
             builder.Services.AddKeyedSingleton("code", new SecretBox(options.CodeEncryptionKeyBytes));
             builder.Services.AddKeyedSingleton("totp", new SecretBox(options.TotpKeyBytes));
-            builder.Services.AddSingleton<IConnectionMultiplexer>(_ =>
-            {
-                var redis = ConfigurationOptions.Parse(options.Redis);
-                redis.AbortOnConnectFail = false; // start and serve while Redis is down
-                return ConnectionMultiplexer.Connect(redis);
-            });
         }
         else
         {

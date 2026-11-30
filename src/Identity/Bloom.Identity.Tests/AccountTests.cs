@@ -14,8 +14,6 @@ public class AccountTests(Containers containers)
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private IDatabase Redis => containers.Redis.GetDatabase();
-
     private static string NewEmail() => $"{Guid.NewGuid():N}@example.com";
 
     private static TestCaller Stale(TestIdentity t, Account a) => TestCaller.Customer(a.Id, t.Clock.GetUtcNow().AddMinutes(-10));
@@ -129,11 +127,11 @@ public class AccountTests(Containers containers)
         var account = await Seed.CustomerAsync(t);
 
         await (await ChangePasswordAsync(t, TestCaller.Customer(t, account), "Wrong-horse-4242", NewPassword)).ExpectErrorAsync(401, "INVALID_CREDENTIALS");
-        Assert.Equal(1, (long)await Redis.StringGetAsync($"signin:fail:{account.Id}"));
+        Assert.Equal(1, (long)await t.Redis.StringGetAsync($"signin:fail:{account.Id}"));
 
         // The new password is checked first: a weak one never reaches the current-password check or the counter.
         await (await ChangePasswordAsync(t, TestCaller.Customer(t, account), "Wrong-horse-4242", "short")).ExpectErrorAsync(400, "PASSWORD_WEAK");
-        Assert.Equal(1, (long)await Redis.StringGetAsync($"signin:fail:{account.Id}"));
+        Assert.Equal(1, (long)await t.Redis.StringGetAsync($"signin:fail:{account.Id}"));
         Assert.Equal(account.PasswordHash, (await t.AccountAsync(account.Id)).PasswordHash);
     }
 
@@ -307,7 +305,7 @@ public class AccountTests(Containers containers)
             var statuses = new List<int>();
             for (var i = 0; i < 6; i++)
             {
-                await Redis.KeyDeleteAsync($"code:cooldown:{email}:reset_password"); // Redis TTLs are real time (I3)
+                await t.Redis.KeyDeleteAsync($"code:cooldown:{email}:reset_password"); // Redis TTLs are real time (I3)
                 var response = await RequestResetAsync(t, email);
                 statuses.Add((int)response.StatusCode);
                 if (i == 5) await response.ExpectErrorAsync(429, "CODE_RATE_LIMITED");

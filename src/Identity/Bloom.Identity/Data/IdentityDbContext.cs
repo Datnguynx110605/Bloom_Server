@@ -8,8 +8,10 @@ using Npgsql;
 namespace Bloom.Identity.Data;
 
 public sealed partial class IdentityDbContext(DbContextOptions<IdentityDbContext> options)
-    : DbContext(options), IDataProtectionKeyContext
+    : DbContext(options), IDataProtectionKeyContext, IAfterCommitContext
 {
+    public AfterCommitActions AfterCommit { get; } = new();
+
     public DbSet<Account> Accounts => Set<Account>();
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<VerificationCode> VerificationCodes => Set<VerificationCode>();

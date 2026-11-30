@@ -1,3 +1,4 @@
+using Bloom.Identity.Caching;
 using Bloom.Identity.Codes;
 using Bloom.Identity.Contracts;
 using Bloom.Identity.Context;
@@ -10,6 +11,7 @@ using Bloom.Identity.Orders;
 using Bloom.Identity.Sessions;
 using Bloom.Identity.Validation;
 using Bloom.Identity.V1;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Concurrency;
 using Bloom.Shared.Messaging;
 using Bloom.Shared.Persistence;
@@ -30,28 +32,34 @@ internal sealed record AddressRow(Guid Id, long Version, string? Label, string R
 /// <summary>LLD 06-identity §3 component <c>Account</c>: the signed-in caller's own account.</summary>
 public sealed class AccountService(
     IdentityDbContext db, CodeService codes, Credentials credentials, PasswordPolicy passwordPolicy, PasswordHasher passwordHasher,
-    SessionService sessions, OutboxWriter outbox, GoogleTokenVerifier google, ConcurrentUpdates updates, OrderCheck orders, IdentityMetrics metrics) : V1.Account.AccountBase
+    SessionService sessions, OutboxWriter outbox, GoogleTokenVerifier google, ConcurrentUpdates updates, OrderCheck orders, IdentityMetrics metrics, ReadCache reads) : V1.Account.AccountBase
 {
     private const int MaxAddresses = 10;
 
     public override async Task<GetMeResponse> GetMe(Empty request, ServerCallContext context)
     {
         var caller = TrustedCaller.From(context);
-        var account = await db.Accounts.AsNoTracking().Where(a => a.Id == caller.UserId)
-            .Select(a => new MeRow(a.Id, a.Type, a.EmailDisplay, a.EmailNormalized, a.Name, a.Role, a.GoogleSub != null, a.PasswordHash != null))
-            .SingleOrDefaultAsync(context.CancellationToken)
-            ?? throw IdentityErrors.Error(IdentityErrors.NotFound, "No such account.");
-        var me = new GetMeResponse
+
+        async Task<GetMeResponse> Load()
         {
-            AccountId = account.Id.ToString("D"),
-            Type = account.Type,
-            Email = account.EmailDisplay ?? account.EmailNormalized,
-            Name = account.Name ?? "",
-            GoogleLinked = account.GoogleLinked,
-            HasPassword = account.HasPassword,
-        };
-        if (account.Role is not null) me.Role = account.Role;
-        return me;
+            var account = await db.Accounts.AsNoTracking().Where(a => a.Id == caller.UserId)
+                .Select(a => new MeRow(a.Id, a.Type, a.EmailDisplay, a.EmailNormalized, a.Name, a.Role, a.GoogleSub != null, a.PasswordHash != null))
+                .SingleOrDefaultAsync(context.CancellationToken)
+                ?? throw IdentityErrors.Error(IdentityErrors.NotFound, "No such account."); // thrown, so never stored
+            var me = new GetMeResponse
+            {
+                AccountId = account.Id.ToString("D"),
+                Type = account.Type,
+                Email = account.EmailDisplay ?? account.EmailNormalized,
+                Name = account.Name ?? "",
+                GoogleLinked = account.GoogleLinked,
+                HasPassword = account.HasPassword,
+            };
+            if (account.Role is not null) me.Role = account.Role;
+            return me;
+        }
+
+        return await reads.GetOrLoadAsync("get_me", CacheKeys.Me(caller.UserId), GetMeResponse.Parser, ReadCache.PerUser, Load);
     }
 
     public override async Task<Empty> ChangePassword(ChangePasswordRequest request, ServerCallContext context)
@@ -90,6 +98,7 @@ public sealed class AccountService(
         account.EmailDisplay = code.TargetEmail; // codes store only the normalized address (plan I33)
         outbox.PublishEvent(IdentityMessages.ContactChanged, new ContactChangedV1(account.Id, code.TargetEmail, account.Name ?? ""));
         await db.SaveOrThrowAsync(IdentityErrors.Error(IdentityErrors.EmailTaken, "This email already has an account."), context.CancellationToken);
+        reads.Delete(CacheKeys.Me(account.Id));
         return new Empty();
     }
 
@@ -102,6 +111,7 @@ public sealed class AccountService(
         // Replaces the caller's own sub (plan I19); a sub on another account is refused.
         account.GoogleSub = identity.Sub;
         await db.SaveOrThrowAsync(IdentityErrors.Error(IdentityErrors.GoogleAlreadyLinked, "This Google account is linked to another account."), context.CancellationToken);
+        reads.Delete(CacheKeys.Me(account.Id));
         return new Empty();
     }
 
@@ -114,15 +124,22 @@ public sealed class AccountService(
 
         account.GoogleSub = null;
         await db.SaveChangesAsync(context.CancellationToken);
+        reads.Delete(CacheKeys.Me(account.Id));
         return new Empty();
     }
 
     public override async Task<ListAddressesResponse> ListAddresses(Empty request, ServerCallContext context)
     {
         var caller = TrustedCaller.From(context).RequireCustomer();
-        var rows = await db.Addresses.AsNoTracking().Where(a => a.AccountId == caller.UserId).OrderBy(a => a.Id)
-            .Select(a => new AddressRow(a.Id, a.Version, a.Label, a.Recipient, a.Line1, a.Line2, a.City, a.State, a.Zip, a.Phone, a.IsDefault)).ToListAsync(context.CancellationToken);
-        return new ListAddressesResponse { Addresses = { rows.Select(ToMessage) } };
+
+        async Task<ListAddressesResponse> Load()
+        {
+            var rows = await db.Addresses.AsNoTracking().Where(a => a.AccountId == caller.UserId).OrderBy(a => a.Id)
+                .Select(a => new AddressRow(a.Id, a.Version, a.Label, a.Recipient, a.Line1, a.Line2, a.City, a.State, a.Zip, a.Phone, a.IsDefault)).ToListAsync(context.CancellationToken);
+            return new ListAddressesResponse { Addresses = { rows.Select(ToMessage) } };
+        }
+
+        return await reads.GetOrLoadAsync("list_addresses", CacheKeys.Addresses(caller.UserId), ListAddressesResponse.Parser, ReadCache.PerUser, Load);
     }
 
     public override async Task<V1.Address> UpsertAddress(V1.Address request, ServerCallContext context)
@@ -140,6 +157,7 @@ public sealed class AccountService(
 
         // One transaction: the default flag clears the other rows with ExecuteUpdate (plan I29).
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        reads.DeleteAfterCommit(db, CacheKeys.Addresses(caller.UserId)); // after the transaction begins: beginning one clears queued actions
         var stored = new Data.Address
         {
             Id = Guid.CreateVersion7(), AccountId = caller.UserId, Label = label, Recipient = recipient, Line1 = line1, Line2 = line2,
@@ -182,7 +200,9 @@ public sealed class AccountService(
         var caller = TrustedCaller.From(context).RequireCustomer();
         var deleted = Guid.TryParse(request.Id, out var id)
             && await db.Addresses.Where(a => a.Id == id && a.AccountId == caller.UserId).ExecuteDeleteAsync(context.CancellationToken) == 1;
-        return deleted ? new Empty() : throw IdentityErrors.Error(IdentityErrors.NotFound, "No such address.");
+        if (!deleted) throw IdentityErrors.Error(IdentityErrors.NotFound, "No such address.");
+        reads.Delete(CacheKeys.Addresses(caller.UserId));
+        return new Empty();
     }
 
     public override async Task<Empty> DeleteAccount(Empty request, ServerCallContext context)
@@ -210,6 +230,7 @@ public sealed class AccountService(
 
         var ct = context.CancellationToken;
         await using var tx = await db.Database.BeginTransactionAsync(ct); // ExecuteDelete/Update mixed with tracked changes (plan I29)
+        reads.DeleteAfterCommit(db, CacheKeys.Me(account.Id), CacheKeys.Addresses(account.Id));
         // The account row first, then the addresses (D11). A delete that waited here sees the winner's commit and gets NOT_FOUND.
         await db.Database.ExecuteSqlAsync($"SELECT 1 FROM accounts WHERE id = {account.Id} FOR UPDATE", ct);
         await db.Entry(account).ReloadAsync(ct);

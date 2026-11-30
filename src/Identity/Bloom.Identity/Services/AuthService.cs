@@ -1,3 +1,4 @@
+using Bloom.Identity.Caching;
 using Bloom.Identity.Codes;
 using Bloom.Identity.Contracts;
 using Bloom.Identity.Context;
@@ -10,6 +11,7 @@ using Bloom.Identity.Redis;
 using Bloom.Identity.Sessions;
 using Bloom.Identity.Validation;
 using Bloom.Identity.V1;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Messaging;
 using Bloom.Shared.Persistence;
 using Google.Protobuf.WellKnownTypes;
@@ -23,7 +25,7 @@ namespace Bloom.Identity.Services;
 public sealed class AuthService(
     SessionService sessions, IdentityDbContext db, CodeService codes, RegistrationTokens registrationTokens,
     PasswordPolicy passwordPolicy, PasswordHasher passwordHasher, OutboxWriter outbox,
-    Credentials credentials, AuthStore authStore, IdentityMetrics metrics, GoogleTokenVerifier google) : Auth.AuthBase
+    Credentials credentials, AuthStore authStore, IdentityMetrics metrics, GoogleTokenVerifier google, ReadCache reads) : Auth.AuthBase
 {
     public override async Task<Empty> StartSignUp(StartSignUpRequest request, ServerCallContext context)
     {
@@ -129,6 +131,7 @@ public sealed class AuthService(
         if (account?.GoogleSub is { } linked && linked != identity.Sub)
             throw IdentityErrors.Error(IdentityErrors.EmailTaken, "This email already has an account.");
 
+        var linking = account is not null; // a new account has no cached view yet (plan R8)
         if (account is null)
         {
             var now = await db.Database.NowAsync(context.CancellationToken);
@@ -153,6 +156,7 @@ public sealed class AuthService(
 
         var session = await sessions.StartAsync(account);
         await db.SaveOrThrowAsync(IdentityErrors.Error(IdentityErrors.EmailTaken, "This email already has an account."), context.CancellationToken); // a concurrent first sign-in won
+        if (linking) reads.Delete(CacheKeys.Me(account.Id));
         metrics.SignIn(AccountTypes.Customer, "google", "success");
         return RefreshCookie.Respond(context, session);
     }
@@ -178,6 +182,7 @@ public sealed class AuthService(
 
         account.PasswordHash = passwordHasher.Hash(password);
         await using var tx = await db.Database.BeginTransactionAsync(context.CancellationToken);
+        reads.DeleteAfterCommit(db, CacheKeys.Me(account.Id));
         await sessions.RevokeAllAsync(account, "password_reset");
         await db.SaveChangesAsync(context.CancellationToken);
         await tx.CommitAsync(context.CancellationToken);

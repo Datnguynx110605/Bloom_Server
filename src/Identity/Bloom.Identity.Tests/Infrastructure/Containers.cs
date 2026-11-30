@@ -8,17 +8,22 @@ using Testcontainers.Redis;
 
 namespace Bloom.Identity.Tests;
 
-/// <summary>One PostgreSQL, Redis and RabbitMQ container per test run (same tags as the Compose file); every test gets its own database.</summary>
+/// <summary>One PostgreSQL, Redis and RabbitMQ container per test run (same tags as the Compose file); every test host gets its own database and Redis database (plan R7).</summary>
 public sealed class Containers : IAsyncLifetime
 {
+    private int _redisDatabase;
+
     // Every test host keeps its own connection pool open, so the default limit of 100 runs out as the suite grows.
     private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:17.6").WithCommand("-c", "max_connections=1000").Build();
-    private readonly RedisContainer _redis = new RedisBuilder("redis:8.2.3").Build();
+    private readonly RedisContainer _redis = new RedisBuilder("redis:8.2.3").WithCommand("--databases", "4096").Build(); // one logical database per test host (host N uses database N)
     private readonly RabbitMqContainer _rabbit = new RabbitMqBuilder("rabbitmq:4.1.4-management").Build();
 
-    public string RedisConnectionString => _redis.GetConnectionString();
+    public string RedisConnectionString(int database) => $"{_redis.GetConnectionString()},defaultDatabase={database}";
 
-    /// <summary>Test-side connection, for seeding and inspecting keys.</summary>
+    /// <summary>The next free logical Redis database, starting at 1.</summary>
+    public int NextRedisDatabase() => Interlocked.Increment(ref _redisDatabase);
+
+    /// <summary>Test-side connection (database 0), for seeding and inspecting keys.</summary>
     public IConnectionMultiplexer Redis { get; private set; } = null!;
 
     public string RabbitMqUri => _rabbit.GetConnectionString();
@@ -26,7 +31,7 @@ public sealed class Containers : IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         await Task.WhenAll(_postgres.StartAsync(), _redis.StartAsync(), _rabbit.StartAsync());
-        Redis = await ConnectionMultiplexer.ConnectAsync(RedisConnectionString);
+        Redis = await ConnectionMultiplexer.ConnectAsync(RedisConnectionString(0));
     }
 
     public async ValueTask DisposeAsync()
