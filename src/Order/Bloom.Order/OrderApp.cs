@@ -10,7 +10,9 @@ using Bloom.Order.Services;
 using Bloom.Order.Worker;
 using Bloom.Payment.Contracts;
 using Bloom.Shared;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Observability;
+using Bloom.Shared.Persistence;
 using Google.Protobuf.Reflection;
 using Google.Rpc;
 using Microsoft.EntityFrameworkCore;
@@ -39,7 +41,9 @@ public static class OrderApp
         builder.Services.AddSingleton(options);
         builder.Services.TryAddSingleton(TimeProvider.System); // tests register a fake first (plan R3)
         builder.Services.AddSingleton<OrderMetrics>();
-        builder.Services.AddDbContext<OrderDbContext>(o => o.UseNpgsql(options.Database));
+        builder.Services.AddSingleton<AfterCommitInterceptor>();
+        builder.Services.AddDbContext<OrderDbContext>((sp, o) => o.UseNpgsql(options.Database).AddInterceptors(sp.GetRequiredService<AfterCommitInterceptor>()));
+        builder.Services.AddSingleton(_ => BloomRedis.Connect(options.Redis)).AddBloomReadCache(); // both modes: the consumers and sweeps drop the cached views
         var bloom = builder.Services.AddBloom<OrderDbContext>(o =>
         {
             o.ServiceName = "order";

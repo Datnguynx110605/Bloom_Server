@@ -93,6 +93,7 @@ x-launch-env: &launch-env
 
 x-order-env: &order-env
   Order__Database: Host=postgres;Database=bloom_order;Username=bloom;Password=bloom;Maximum Pool Size=30
+  Order__Redis: order-redis:6379
   Order__RabbitMq: amqp://bloom:bloom@rabbitmq:5672
   Order__Catalog: http://catalog:8081
   Order__Inventory: http://inventory:8081
@@ -216,6 +217,7 @@ services:
   catalog-redis: *redis
   identity-redis: *redis
   notification-redis: *redis
+  order-redis: *redis
   launch-redis:
     <<: *redis
     command: ["redis-server", "--appendonly", "yes"]

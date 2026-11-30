@@ -12,6 +12,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
+using StackExchange.Redis;
 
 namespace Bloom.Order.Tests;
 
@@ -69,6 +70,9 @@ public sealed class TestOrder : IAsyncDisposable
     /// <summary>The connection string of the database (the app connects as its owner, plan R2).</summary>
     public required string ConnectionString { get; init; }
 
+    /// <summary>The host's own logical Redis database.</summary>
+    public required IDatabase Redis { get; init; }
+
     public IServiceProvider Services => _app.Services;
 
     public static async Task<TestOrder> StartAsync(Containers containers, Action<TestOrderOptions>? configure = null)
@@ -81,8 +85,9 @@ public sealed class TestOrder : IAsyncDisposable
         var clock = new FakeTimeProvider(new DateTimeOffset(DateTime.UtcNow.Ticks / 10 * 10, TimeSpan.Zero));
         var logs = new LogCapture();
         var upstreams = await FakeUpstreams.StartAsync(clock);
+        var redisDatabase = containers.NextRedisDatabase();
 
-        var config = DefaultConfig(connectionString, containers.RabbitMqUri, upstreams.Address.ToString());
+        var config = DefaultConfig(connectionString, containers.RabbitMqUri, upstreams.Address.ToString(), containers.RedisConnectionString(redisDatabase));
         config["Order:Mode"] = options.Mode;
         foreach (var (key, value) in options.Config) config[key] = value;
 
@@ -107,14 +112,26 @@ public sealed class TestOrder : IAsyncDisposable
             Logs = logs,
             Upstreams = upstreams,
             ConnectionString = connectionString,
+            Redis = containers.Redis.GetDatabase(redisDatabase),
         };
     }
 
+    /// <summary>
+    /// Cache deletes are fire-and-forget on the host's connection. A PING on that connection returns only after every command sent before it
+    /// ran, so a test that reads Redis through its own connection afterwards sees the deletes.
+    /// </summary>
+    public async Task CacheSettledAsync()
+    {
+        try { await Services.GetRequiredService<IConnectionMultiplexer>().GetDatabase().PingAsync(); }
+        catch (Exception e) when (e is RedisException or TimeoutException) { } // Redis is down: no delete is pending
+    }
+
     /// <summary>Every key of plan R4 except <c>Mode</c>, with valid values; all five upstreams answer at <paramref name="upstreams"/>.</summary>
-    internal static Dictionary<string, string?> DefaultConfig(string database, string rabbitMq, string upstreams) => new()
+    internal static Dictionary<string, string?> DefaultConfig(string database, string rabbitMq, string upstreams, string redis) => new()
     {
         ["Order:Database"] = database,
         ["Order:RabbitMq"] = rabbitMq,
+        ["Order:Redis"] = redis,
         ["Order:Catalog"] = upstreams,
         ["Order:Inventory"] = upstreams,
         ["Order:Launch"] = upstreams,

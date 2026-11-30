@@ -6,7 +6,8 @@
 
   <ItemGroup>
     <Content Update="appsettings.json" CopyToOutputDirectory="PreserveNewest" />
-    <Protobuf Include="Protos\*.proto" GrpcServices="Both" />
+    <Protobuf Include="Protos\order.proto" GrpcServices="Both" />
+    <Protobuf Include="Protos\order_cache.proto" GrpcServices="None" />
     <InternalsVisibleTo Include="Bloom.Order.Tests" />
     <ProjectReference Include="..\..\Shared\Bloom.Shared\Bloom.Shared.csproj" />
     <ProjectReference Include="..\..\Catalog\Bloom.Catalog.Contracts\Bloom.Catalog.Contracts.csproj" />
@@ -30,6 +31,7 @@
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
+    <PackageReference Include="StackExchange.Redis" />
   </ItemGroup>
 
 </Project>

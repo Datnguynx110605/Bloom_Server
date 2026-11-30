@@ -1,8 +1,10 @@
 using Bloom.Order.Api;
+using Bloom.Order.Caching;
 using Bloom.Order.Context;
 using Bloom.Order.Data;
 using Bloom.Order.Domain;
 using Bloom.Order.Errors;
+using Bloom.Shared.Caching;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 
@@ -15,7 +17,8 @@ public sealed partial class StaffService
     {
         Caller.From(context).RequireStaff(Caller.OrderStaff);
         var id = Inputs.Id(request.OrderId, "order_id");
-        return await Views.OrderAsync(db, db.Orders.AsNoTracking(), id, context.CancellationToken);
+        var ct = context.CancellationToken;
+        return await reads.GetOrLoadAsync("get_order", CacheKeys.StaffOrder(id), Api.Order.Parser, ReadCache.Shared, () => Views.OrderAsync(db, db.Orders.AsNoTracking(), id, ct));
     }
 
     /// <summary>Newest first; <c>number</c> (exact), <c>account_id</c> and <c>status</c> combine.</summary>

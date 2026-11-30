@@ -1,27 +1,35 @@
 using Bloom.Order.Api;
+using Bloom.Order.Caching;
 using Bloom.Order.Context;
 using Bloom.Order.Data;
 using Bloom.Order.Domain;
 using Bloom.Order.Errors;
+using Bloom.Shared.Caching;
 using Grpc.Core;
 
 namespace Bloom.Order.Services;
 
 /// <summary>03-order §5.1 <c>Order API</c>. The account comes from the gateway headers; another customer's order, and a <c>creating</c> one, is <c>NOT_FOUND</c> like an unknown id.</summary>
-public sealed class CustomerService(OrderDbContext db, Cancellations cancellations) : OrderCustomer.OrderCustomerBase
+public sealed class CustomerService(OrderDbContext db, Cancellations cancellations, ReadCache reads) : OrderCustomer.OrderCustomerBase
 {
     public override async Task<ListOrdersResponse> ListMyOrders(ListMyOrdersRequest request, ServerCallContext context)
     {
         var caller = Caller.From(context).RequireCustomer();
         var (skip, take) = Inputs.Paging(request.Page, request.PageSize);
-        return await Views.OrderPageAsync(Views.OwnOrders(db, caller.UserId), skip, take, context.CancellationToken);
+        var ct = context.CancellationToken;
+        return await reads.GetOrLoadFieldAsync("list_my_orders", CacheKeys.Orders(caller.UserId), $"{Math.Max(request.Page, 1)}:{take}", ListOrdersResponse.Parser, ReadCache.PerUser,
+            () => Views.OrderPageAsync(Views.OwnOrders(db, caller.UserId), skip, take, ct));
     }
 
     public override async Task<Api.Order> GetOrder(GetOrderRequest request, ServerCallContext context)
     {
         var caller = Caller.From(context).RequireCustomer();
         var id = Inputs.Id(request.OrderId, "order_id");
-        return await Views.OrderAsync(db, Views.OwnOrders(db, caller.UserId), id, context.CancellationToken, caller.UserId);
+        var ct = context.CancellationToken;
+        var order = await reads.GetOrLoadAsync("get_order", CacheKeys.CustomerOrder(id), Api.Order.Parser, ReadCache.PerUser,
+            () => Views.OrderAsync(db, Views.OwnOrders(db, caller.UserId), id, ct, caller.UserId));
+        // The key is the order's, not the caller's: a hit is checked against the caller, and anything else is the same NOT_FOUND as a miss.
+        return order.AccountId == caller.UserId.ToString("D") ? order : throw Views.OrderNotFound();
     }
 
     public override async Task<Api.Order> CancelOrder(CancelOrderRequest request, ServerCallContext context)

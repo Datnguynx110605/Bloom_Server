@@ -1,9 +1,11 @@
 using Bloom.Catalog.Contracts;
 using Bloom.Order.Api;
+using Bloom.Order.Caching;
 using Bloom.Order.Context;
 using Bloom.Order.Data;
 using Bloom.Order.Domain;
 using Bloom.Order.Errors;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Persistence;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
@@ -12,12 +14,15 @@ using CartLine = Bloom.Order.Data.CartLine;
 namespace Bloom.Order.Services;
 
 /// <summary>03-order §5.1 <c>Cart API</c>. The cart is the caller's own: the account id comes from the gateway headers, never from the request.</summary>
-public sealed class CartService(OrderDbContext db, Upstreams upstreams) : OrderCart.OrderCartBase
+public sealed class CartService(OrderDbContext db, Upstreams upstreams, ReadCache reads) : OrderCart.OrderCartBase
 {
     public override async Task<Api.Cart> GetCart(GetCartRequest request, ServerCallContext context)
     {
         var caller = Caller.From(context).RequireCustomer();
-        return await Views.CartAsync(db, upstreams, caller.UserId, context.CancellationToken);
+        var ct = context.CancellationToken;
+        // Only the rows are cached; prices and availability stay live on every call (CHK-R18).
+        var rows = await reads.GetOrLoadAsync("get_cart", CacheKeys.Cart(caller.UserId), CachedCart.Parser, ReadCache.PerUser, () => Views.LoadCartRowsAsync(db, caller.UserId, ct));
+        return await Views.PricedCartAsync(upstreams, rows, ct);
     }
 
     /// <summary>
@@ -51,6 +56,7 @@ public sealed class CartService(OrderDbContext db, Upstreams upstreams) : OrderC
         }
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        reads.DeleteAfterCommit(db, CacheKeys.Cart(caller.UserId));
         await BumpVersionAsync(caller.UserId, request.Version, ct);
         var lines = await db.CartLines.Where(l => l.AccountId == caller.UserId).ToListAsync(ct);
         var line = lines.FirstOrDefault(l => l.Kind == request.Kind && l.SkuId == skuId && l.ParentLineNo == parentNo);
@@ -82,6 +88,7 @@ public sealed class CartService(OrderDbContext db, Upstreams upstreams) : OrderC
         if (request.Version < 0) throw OrderErrors.Validation("version", "version must not be negative.");
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        reads.DeleteAfterCommit(db, CacheKeys.Cart(caller.UserId));
         await BumpVersionAsync(caller.UserId, request.Version, ct);
         var lines = await db.CartLines.Where(l => l.AccountId == caller.UserId).ToListAsync(ct);
         RemoveWithPlans(lines, lines.FirstOrDefault(l => l.LineNo == request.LineNo) ?? throw OrderErrors.NotFound("The cart line"));

@@ -1,8 +1,10 @@
 using Bloom.Order.Api;
+using Bloom.Order.Caching;
 using Bloom.Order.Context;
 using Bloom.Order.Data;
 using Bloom.Order.Domain;
 using Bloom.Order.Errors;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Concurrency;
 using Bloom.Shared.Persistence;
 using Google.Protobuf.Collections;
@@ -15,7 +17,7 @@ using Coupon = Bloom.Order.Data.Coupon;
 namespace Bloom.Order.Services;
 
 /// <summary>03-order §5.1, staff API. Coupons: catalog manager and admin; checkout settings: admin (plan R7). Every write audits in its transaction (spec §7).</summary>
-public sealed partial class StaffService(OrderDbContext db, ConcurrentUpdates concurrent, Audit audit, Cancellations cancellations) : OrderStaff.OrderStaffBase
+public sealed partial class StaffService(OrderDbContext db, ConcurrentUpdates concurrent, Audit audit, Cancellations cancellations, ReadCache reads) : OrderStaff.OrderStaffBase
 {
     private const string CodeIndex = "ux_coupons_code_normalized";
     private const string UsesCheck = "ck_coupons_uses_le_total_limit";
@@ -119,7 +121,9 @@ public sealed partial class StaffService(OrderDbContext db, ConcurrentUpdates co
     public override async Task<Api.CheckoutSettings> GetCheckoutSettings(GetCheckoutSettingsRequest request, ServerCallContext context)
     {
         Caller.From(context).RequireStaff(Caller.SettingsEditors);
-        return Views.SettingsView(await db.CheckoutSettings.AsNoTracking().Select(SettingsRow.Select).SingleAsync(context.CancellationToken));
+        var ct = context.CancellationToken;
+        return await reads.GetOrLoadAsync("get_checkout_settings", CacheKeys.CheckoutSettings, Api.CheckoutSettings.Parser, ReadCache.Shared,
+            async () => Views.SettingsView(await db.CheckoutSettings.AsNoTracking().Select(SettingsRow.Select).SingleAsync(ct)));
     }
 
     public override async Task<Api.CheckoutSettings> SetExpressFee(SetExpressFeeRequest request, ServerCallContext context)
@@ -129,6 +133,7 @@ public sealed partial class StaffService(OrderDbContext db, ConcurrentUpdates co
         var ct = context.CancellationToken;
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        reads.DeleteAfterCommit(db, CacheKeys.CheckoutSettings);
         var now = await db.Database.NowAsync(ct);
         await concurrent.UpdateVersionedAsync("checkout settings", db.CheckoutSettings.Where(s => s.Id == 1), request.Version,
             s => s.SetProperty(x => x.ExpressFeeCents, request.ExpressFeeCents).SetProperty(x => x.UpdatedBy, caller.UserId).SetProperty(x => x.UpdatedAt, now),

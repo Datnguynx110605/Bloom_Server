@@ -1,8 +1,10 @@
 using System.Linq.Expressions;
+using Bloom.Order.Caching;
 using Bloom.Order.Contracts;
 using Bloom.Order.Data;
 using Bloom.Order.Errors;
 using Google.Protobuf.WellKnownTypes;
+using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 
 namespace Bloom.Order.Domain;
@@ -44,29 +46,51 @@ public static class Views
     /// The account's cart with each line's current catalog price and flags (spec §4). Prices are never stored. <c>UNAVAILABLE</c> when the catalog fails;
     /// when inventory fails <c>out_of_stock</c> is left out.
     /// </summary>
-    public static async Task<Api.Cart> CartAsync(OrderDbContext db, Upstreams upstreams, Guid accountId, CancellationToken ct)
+    public static async Task<Api.Cart> CartAsync(OrderDbContext db, Upstreams upstreams, Guid accountId, CancellationToken ct) =>
+        await PricedCartAsync(upstreams, await LoadCartRowsAsync(db, accountId, ct), ct);
+
+    /// <summary>The database part of the cart (the one that is cached): its version and lines, no prices and no stock.</summary>
+    public static async Task<CachedCart> LoadCartRowsAsync(OrderDbContext db, Guid accountId, CancellationToken ct)
     {
-        var view = new Api.Cart { Version = await db.Carts.AsNoTracking().Where(c => c.AccountId == accountId).Select(c => c.Version).SingleOrDefaultAsync(ct) };
+        var rows = new CachedCart { Version = await db.Carts.AsNoTracking().Where(c => c.AccountId == accountId).Select(c => c.Version).SingleOrDefaultAsync(ct) };
         var lines = await db.CartLines.AsNoTracking().Where(l => l.AccountId == accountId).OrderBy(l => l.LineNo)
             .Select(l => new CartLineRow(l.LineNo, l.Kind, l.SkuId, l.ParentLineNo, l.Quantity)).ToListAsync(ct);
-        if (lines.Count == 0) return view;
+        rows.Lines.AddRange(lines.Select(l =>
+        {
+            var line = new CachedCartLine { LineNo = l.LineNo, Kind = l.Kind, SkuId = l.SkuId.ToString("D"), Quantity = l.Quantity };
+            if (l.ParentLineNo is { } parent) line.ParentLineNo = parent; // optional fields have no nullable property
+            return line;
+        }));
+        return rows;
+    }
 
-        var pricing = await upstreams.PricingAsync(lines.Select(l => l.SkuId), ct);
-        var stock = await upstreams.AvailabilityAsync(lines.Where(l => l.Kind == LineKinds.Product).Select(l => l.SkuId), ct);
+    /// <summary>The cart rows with each line's current catalog price and flags; always live (CHK-R18), whether the rows came from the cache or the database.</summary>
+    public static async Task<Api.Cart> PricedCartAsync(Upstreams upstreams, CachedCart rows, CancellationToken ct)
+    {
+        var view = new Api.Cart { Version = rows.Version };
+        if (rows.Lines.Count == 0) return view;
+
+        var lines = rows.Lines;
+        var pricing = await upstreams.PricingAsync(lines.Select(l => Guid.Parse(l.SkuId)), ct);
+        var stock = await upstreams.AvailabilityAsync(lines.Where(l => l.Kind == LineKinds.Product).Select(l => Guid.Parse(l.SkuId)), ct);
         view.Lines.AddRange(lines.Select(l =>
         {
-            pricing.TryGetValue(l.SkuId, out var sku);
+            var skuId = Guid.Parse(l.SkuId);
+            pricing.TryGetValue(skuId, out var sku);
             var line = new Api.CartLine
             {
-                LineNo = l.LineNo, Kind = l.Kind, SkuId = l.SkuId.ToString("D"), Quantity = l.Quantity, Name = sku?.Name ?? "", Available = sku?.Buyable ?? false,
+                LineNo = l.LineNo, Kind = l.Kind, SkuId = l.SkuId, Quantity = l.Quantity, Name = sku?.Name ?? "", Available = sku?.Buyable ?? false,
             };
-            if (l.ParentLineNo is { } parent) line.ParentLineNo = parent; // optional fields have no nullable property
+            if (l.HasParentLineNo) line.ParentLineNo = l.ParentLineNo;
             if (sku is { HasPriceCents: true }) line.PriceCents = sku.PriceCents;
-            if (stock is not null && l.Kind == LineKinds.Product) line.OutOfStock = stock.GetValueOrDefault(l.SkuId) < l.Quantity;
+            if (stock is not null && l.Kind == LineKinds.Product) line.OutOfStock = stock.GetValueOrDefault(skuId) < l.Quantity;
             return line;
         }));
         return view;
     }
+
+    /// <summary>The one <c>NOT_FOUND</c> of an order that is unknown, hidden or another customer's: the same error for every reason.</summary>
+    public static RpcException OrderNotFound() => OrderErrors.NotFound("The order");
 
     /// <summary>What a customer may see of orders: their own, never <c>creating</c> (03-order §6.1). The one place that rule lives; anything outside it is <c>NOT_FOUND</c>.</summary>
     public static IQueryable<OrderRow> OwnOrders(OrderDbContext db, Guid accountId) =>
@@ -81,7 +105,7 @@ public static class Views
         var o = await scope.Where(x => x.Id == id).Select(x => new OrderDetailRow(
             x.Id, x.Number, x.AccountId, x.Kind, x.LaunchId, x.Status, x.CancelReason, x.ShipTo, x.ShippingOption, x.Currency, x.SubtotalCents, x.DiscountCents,
             x.TaxCents, x.ShippingCents, x.TotalCents, x.TaxRateBp, x.Version, x.CreatedAt, x.DeadlineAt, x.DeliveredAt)).SingleOrDefaultAsync(ct)
-            ?? throw OrderErrors.NotFound("The order");
+            ?? throw OrderNotFound();
         var lines = await db.OrderLines.AsNoTracking().Where(l => l.OrderId == id).OrderBy(l => l.LineNo).Select(l => new OrderLineRow(
             l.LineNo, l.Kind, l.SkuId, l.ProductId, l.CategoryId, l.Name, l.Serialized, l.ParentLineNo, l.CoverageMonths, l.Quantity, l.UnitPriceCents,
             l.DiscountCents, l.TaxCents, l.PaidCents, l.ReturnedQty, l.RefundedCents)).ToListAsync(ct);

@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package bloom.order.cache.v1;
+
+option csharp_namespace = "Bloom.Order.Caching";
+
+// Internal: the cached form of the database part of GetCart (the rows). Prices and availability are never cached (CHK-R18).
+message CachedCart {
+  int64 version = 1;
+  repeated CachedCartLine lines = 2;
+}
+
+message CachedCartLine {
+  int32 line_no = 1;
+  string kind = 2;
+  string sku_id = 3;
+  optional int32 parent_line_no = 4;
+  int32 quantity = 5;
+}

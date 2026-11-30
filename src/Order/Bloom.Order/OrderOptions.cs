@@ -7,6 +7,7 @@ public sealed class OrderOptions
     /// <summary>Connection string of the database owner: order has no restricted role (plan R2).</summary>
     public string Database { get; set; } = "";
     public string RabbitMq { get; set; } = "";
+    public string Redis { get; set; } = "";
     /// <summary>Absolute URLs of the gRPC endpoints of the services order calls.</summary>
     public string Catalog { get; set; } = "";
     public string Inventory { get; set; } = "";
@@ -25,6 +26,7 @@ public sealed class OrderOptions
             throw Bad("Order:Mode", $"must be 'api' or 'worker', not '{Mode}'");
         Require("Order:Database", Database);
         Require("Order:RabbitMq", RabbitMq);
+        Require("Order:Redis", Redis);
         Url("Order:Catalog", Catalog);
         Url("Order:Inventory", Inventory);
         Url("Order:Launch", Launch);

@@ -1,8 +1,10 @@
 using Bloom.Inventory.Contracts;
 using Bloom.Launch.Contracts;
+using Bloom.Order.Caching;
 using Bloom.Order.Contracts;
 using Bloom.Order.Data;
 using Bloom.Order.Domain;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Messaging;
 using Bloom.Shared.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -13,7 +15,7 @@ namespace Bloom.Order.Consumers;
 /// <summary>
 /// <c>inventory.stock-allocated.v1</c> (03-order §5.3, §6.5): <c>stock_allocated = true</c> on an <c>awaiting_stock</c> order, then the release check (OR-07). Any other status, or an unknown order: nothing.
 /// </summary>
-public sealed class StockAllocatedConsumer(OrderDbContext db, Transitions transitions) : IMessageHandler
+public sealed class StockAllocatedConsumer(OrderDbContext db, Transitions transitions, ReadCache reads) : IMessageHandler
 {
     public static ConsumerBinding[] Bindings { get; } = [ConsumerBinding.Event("inventory", InventoryMessages.StockAllocated)];
 
@@ -25,7 +27,9 @@ public sealed class StockAllocatedConsumer(OrderDbContext db, Transitions transi
         var now = await db.Database.NowAsync(ct);
         var flagged = await db.Orders.Where(o => o.Id == allocated.OrderId && o.Status == OrderStatuses.AwaitingStock && !o.StockAllocated)
             .ExecuteUpdateAsync(s => s.SetProperty(o => o.StockAllocated, true).SetProperty(o => o.Version, o => o.Version + 1).SetProperty(o => o.UpdatedAt, now), ct);
-        if (flagged == 1) await transitions.PromoteIfReadyAsync(allocated.OrderId, ct);
+        if (flagged != 1) return;
+        reads.DeleteAfterCommit(db, CacheKeys.Order(allocated.OrderId)); // stock_allocated and the version
+        await transitions.PromoteIfReadyAsync(allocated.OrderId, ct);
     }
 }
 
@@ -34,7 +38,7 @@ public sealed class StockAllocatedConsumer(OrderDbContext db, Transitions transi
 /// is not one transaction. Each batch has its own scope and transaction, committed before the next; <c>ConsumerHost</c>'s transaction only holds the inbox row. A redelivery after a crash
 /// selects only orders not yet flagged, so every order gets one <c>ready-to-fulfill</c> or one <c>preorder-delayed</c>.
 /// </summary>
-public sealed class LaunchStageChangedConsumer(IServiceScopeFactory scopes) : IMessageHandler
+public sealed class LaunchStageChangedConsumer(IServiceScopeFactory scopes, ReadCache reads) : IMessageHandler
 {
     private const int BatchSize = 500;
 
@@ -68,6 +72,7 @@ public sealed class LaunchStageChangedConsumer(IServiceScopeFactory scopes) : IM
                          ORDER BY id LIMIT {BatchSize} FOR UPDATE)
             RETURNING id AS "Id", status AS "Status", stock_allocated AS "StockAllocated", number AS "Number", account_id AS "AccountId"
             """).ToListAsync(ct);
+        reads.DeleteAfterCommit(db, [.. batch.SelectMany(o => CacheKeys.Order(o.Id))]); // launch_released and the version
         foreach (var order in batch.Where(o => o.Status == OrderStatuses.AwaitingStock))
         {
             if (order.StockAllocated) await transitions.PromoteIfReadyAsync(order.Id, ct);
