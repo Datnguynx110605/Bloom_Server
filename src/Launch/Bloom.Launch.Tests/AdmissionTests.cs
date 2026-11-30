@@ -182,7 +182,7 @@ public class AdmissionTests(Containers containers)
         await containers.Redis.GetDatabase().ExecuteAsync("ACL", "SETUSER", user, "on", "nopass", "~*", "&*", "+@all", "-zpopmin");
         try
         {
-            await using var t = await TestLaunch.StartAsync(containers, o => o.Config["Launch:Redis"] = $"{containers.RedisConnectionString},user={user},password=x");
+            await using var t = await TestLaunch.StartAsync(containers, o => o.Config["Launch:Redis"] = $"{containers.RedisConnectionString(containers.NextRedisDatabase())},user={user},password=x");
             var redis = t.Services.GetRequiredService<IConnectionMultiplexer>();
             await Poll.UntilAsync(() => Task.FromResult(redis.IsConnected), 10, "the app's Redis connection");
             var launch = await Seed.LaunchAsync(t, rate: 3);

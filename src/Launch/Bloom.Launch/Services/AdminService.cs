@@ -7,6 +7,7 @@ using Bloom.Launch.Domain;
 using Bloom.Launch.Errors;
 using Bloom.Launch.Observability;
 using Bloom.Launch.WaitingRoom;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Concurrency;
 using Bloom.Shared.Messaging;
 using Google.Protobuf.WellKnownTypes;
@@ -21,7 +22,7 @@ namespace Bloom.Launch.Services;
 /// <c>version + 1</c>, the audit row and, from <c>announced</c> on, the stage-changed event (R10); after commit the state cache is dropped.
 /// </summary>
 public sealed class AdminService(
-    LaunchDbContext db, OutboxWriter outbox, Audit audit, ConcurrentUpdates concurrent, StateCache cache, LaunchMetrics metrics, LaunchOptions options,
+    LaunchDbContext db, OutboxWriter outbox, Audit audit, ConcurrentUpdates concurrent, StateCache cache, ReadCache reads, LaunchMetrics metrics, LaunchOptions options,
     CatalogInternal.CatalogInternalClient catalog, ILogger<AdminService> logger) : LaunchAdmin.LaunchAdminBase
 {
     private const int DefaultPageSize = 20, MaxPageSize = 100;
@@ -48,6 +49,7 @@ public sealed class AdminService(
         db.Launches.Add(row);
         audit.Record(caller, "launch.created", row.Id);
         await db.SaveChangesAsync(context.CancellationToken);
+        cache.Drop(row.Id);
         return Views.Admin(AdminLaunchRow.From(row));
     }
 
@@ -64,17 +66,18 @@ public sealed class AdminService(
         if (request.PageSize is < 0 or > MaxPageSize) throw LaunchErrors.Validation("page_size", $"Use a page size from 1 to {MaxPageSize}.");
         var size = request.PageSize == 0 ? DefaultPageSize : request.PageSize;
 
-        var rows = db.Launches.AsNoTracking();
-        if (request.PageToken != "")
+        var after = request.PageToken == "" ? default((DateTimeOffset At, Guid Id)?) : ReadPageToken(request.PageToken); // a bad token fails before the cache
+
+        return await reads.GetOrLoadFieldAsync("admin_list_launches", RedisKeys.AdminLaunches, $"{size}|{request.PageToken}", AdminListLaunchesResponse.Parser, ReadCache.Shared, async () =>
         {
-            var (at, id) = ReadPageToken(request.PageToken);
-            rows = rows.Where(l => l.CreatedAt < at || (l.CreatedAt == at && l.Id.CompareTo(id) < 0));
-        }
-        var page = await rows.OrderByDescending(l => l.CreatedAt).ThenByDescending(l => l.Id).Take(size + 1)
-            .Select(AdminLaunchRow.Select).ToListAsync(context.CancellationToken);
-        var response = new AdminListLaunchesResponse { Launches = { page.Take(size).Select(Views.Admin) } };
-        if (page.Count > size) response.NextPageToken = WritePageToken(page[size - 1]);
-        return response;
+            var rows = db.Launches.AsNoTracking();
+            if (after is var (at, id)) rows = rows.Where(l => l.CreatedAt < at || (l.CreatedAt == at && l.Id.CompareTo(id) < 0));
+            var page = await rows.OrderByDescending(l => l.CreatedAt).ThenByDescending(l => l.Id).Take(size + 1)
+                .Select(AdminLaunchRow.Select).ToListAsync(context.CancellationToken);
+            var response = new AdminListLaunchesResponse { Launches = { page.Take(size).Select(Views.Admin) } };
+            if (page.Count > size) response.NextPageToken = WritePageToken(page[size - 1]);
+            return response;
+        });
     }
 
     public override async Task<AdminLaunch> AddLaunchProduct(AddLaunchProductRequest request, ServerCallContext context)
@@ -93,7 +96,7 @@ public sealed class AdminService(
         await BumpAndSaveAsync(row, "product_id", "This product is already in a launch.", "ux_launch_products_product_id", "PK_launch_products", ct);
         await tx.CommitAsync(ct);
 
-        await cache.DropAsync(launchId);
+        cache.Drop(launchId);
         return await Views.AdminAsync(db, launchId, ct) ?? throw LaunchErrors.NotFound("The launch");
     }
 
@@ -121,7 +124,7 @@ public sealed class AdminService(
         await BumpAndSaveAsync(row, "sku_id", "This SKU is already in a launch.", "ux_launch_skus_sku_id", "PK_launch_skus", ct);
         await tx.CommitAsync(ct);
 
-        await cache.DropAsync(launchId);
+        cache.Drop(launchId);
         metrics.SetAvailable(launchId, skuId, request.Allocation); // held = sold = 0 on a new SKU
         return await Views.AdminAsync(db, launchId, ct) ?? throw LaunchErrors.NotFound("The launch");
     }
@@ -305,7 +308,7 @@ public sealed class AdminService(
         }
         await tx.CommitAsync(ct);
 
-        await cache.DropAsync(launchId);
+        cache.Drop(launchId);
         return await Views.AdminAsync(db, launchId, ct) ?? throw LaunchErrors.NotFound("The launch");
     }
 
