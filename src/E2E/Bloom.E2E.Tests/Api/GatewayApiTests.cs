@@ -59,6 +59,7 @@ public sealed class GatewayApiTests
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(Stack.Gateway, path));
         request.Headers.Add("Origin", Stack.Env("LT_ORIGIN"));
         request.Headers.Add("X-Forwarded-For", Users.AnonymousIp());
+        request.Headers.ExpectContinue = true; // the gateway answers 413 without reading the body and closes: without this the client can hit the reset while still writing it
         request.Content = new ByteArrayContent(new byte[bytes]);
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         var response = await Raw.SendAsync(request, TestContext.Current.CancellationToken);
