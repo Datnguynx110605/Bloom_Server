@@ -285,6 +285,7 @@ public sealed class LaunchFlowTests
 
             // The customer leaves the pass unused until 5 s after its expiry.
             await Task.Delay(pass.ExpiresAt - DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            admin = await Users.AdminAsync(); // the sign-in above may be 10 min old, and an access token lives 15 min (LLD 06 §4.3): the wait outlasts it
             await (await CheckoutRawAsync(ann, id, pass.Pass, skuId)).ExpectErrorAsync(400, "PASS_EXPIRED");
             Assert.Equal(new Counts(2, 0, 0), await CountsAsync(admin, id, skuId));
 
