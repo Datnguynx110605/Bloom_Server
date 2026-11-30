@@ -142,8 +142,8 @@ public sealed class FulfillmentApiTests
         var (unknown, serial) = (Guid.NewGuid(), NewSerial());
         var oneUnit = new[] { new { unitNo = 1, decision = "full", partialCents = 0 } };
 
-        await (await support.Http.SendAsync(HttpMethod.Get, $"{Route}/returns?status=bogus")).ExpectValidationAsync("status");
-        await (await support.Http.SendAsync(HttpMethod.Get, $"{Route}/returns?pageSize=101")).ExpectValidationAsync("page_size");
+        await (await warehouse.Http.SendAsync(HttpMethod.Get, $"{Route}/returns?status=bogus")).ExpectValidationAsync("status");
+        await (await warehouse.Http.SendAsync(HttpMethod.Get, $"{Route}/returns?pageSize=101")).ExpectValidationAsync("page_size");
         await (await support.Http.SendAsync(HttpMethod.Get, $"{Route}/failures?status=bogus")).ExpectValidationAsync("status");
         await (await support.Http.SendAsync(HttpMethod.Get, $"{Route}/failures?pageSize=101")).ExpectValidationAsync("page_size");
         await (await support.Http.SendAsync(HttpMethod.Get, $"{Route}/failures?page=-1")).ExpectValidationAsync("page");
