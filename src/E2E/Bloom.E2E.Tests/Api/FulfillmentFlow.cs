@@ -33,11 +33,11 @@ internal static class FulfillmentFlow
     }
 
     /// <summary>A paid order of <paramref name="quantity"/> of the SKU (line 1) and, when given, one warranty plan for it (line 2). Returns the order id and its pending pack task.</summary>
-    public static async Task<(string OrderId, JsonElement Task)> PaidAsync(Customer customer, Guid skuId, int quantity, Guid? planSku = null)
+    public static async Task<(string OrderId, JsonElement Task)> PaidAsync(Customer customer, Guid skuId, int quantity, Guid? planSku = null, string shipping = "standard", string? coupon = null)
     {
         await SetLineAsync(customer, skuId, quantity);
         if (planSku is { } plan) await SetLineAsync(customer, plan, 1, "warranty_plan", parentLineNo: 1);
-        var paid = await PayAsync(customer, await CheckoutAsync(customer));
+        var paid = await PayAsync(customer, await CheckoutAsync(customer, shipping: shipping, coupon: coupon));
         var orderId = Id(paid);
         return (orderId, await PackTaskAsync(orderId));
     }
@@ -68,14 +68,14 @@ internal static class FulfillmentFlow
     }
 
     /// <summary>A product of <paramref name="serials"/> units, one order of <paramref name="quantity"/> units, packed and handed over. Spare units stay in stock for a reship.</summary>
-    public static async Task<Parcel> ShippedAsync(int quantity = 1, int spare = 0, bool withPlan = false)
+    public static async Task<Parcel> ShippedAsync(int quantity = 1, int spare = 0, bool withPlan = false, string shipping = "standard", string? coupon = null)
     {
         var admin = await Users.AdminAsync();
         var warehouse = await Users.StaffAsync("warehouse");
         var customer = await Users.GoogleCustomerAsync();
         var (productId, skuId, stock) = await SerializedProductAsync(admin, quantity + spare);
         var plan = withPlan ? await PlanSkuAsync(admin, productId) : (Guid?)null;
-        var (orderId, task) = await PaidAsync(customer, skuId, quantity, plan);
+        var (orderId, task) = await PaidAsync(customer, skuId, quantity, plan, shipping, coupon);
         var serials = stock[..quantity];
         var (packed, shipment) = await PackAsync(warehouse, task, serials);
         var handed = await HandOverAsync(warehouse, Id(shipment));
@@ -83,9 +83,9 @@ internal static class FulfillmentFlow
     }
 
     /// <summary>A shipped parcel the carrier reports delivered: the order is <c>delivered</c> for the customer and the coverages are active (§6.3).</summary>
-    public static async Task<Parcel> DeliveredAsync(int quantity = 1, bool withPlan = false)
+    public static async Task<Parcel> DeliveredAsync(int quantity = 1, bool withPlan = false, string shipping = "standard", string? coupon = null)
     {
-        var parcel = await ShippedAsync(quantity, withPlan: withPlan);
+        var parcel = await ShippedAsync(quantity, withPlan: withPlan, shipping: shipping, coupon: coupon);
         await Fakes.TrackAsync(parcel.Tracking, "DELIVERED");
         await WaitForStatusAsync(parcel.Customer, parcel.OrderId, "delivered");
         return parcel;
