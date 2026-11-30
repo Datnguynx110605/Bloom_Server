@@ -1,4 +1,5 @@
 using System.Diagnostics.Metrics;
+using Bloom.Shared.Caching;
 
 namespace Bloom.Catalog.Observability;
 
@@ -12,14 +13,15 @@ public sealed class CatalogMetrics
         ["list_categories"] = "categories", ["search_products"] = "search", ["get_product"] = "product",
     };
 
-    private readonly Histogram<double> _read, _search, _getPricing;
+    private readonly Histogram<double> _search, _getPricing;
+    private readonly ReadMetrics _readMetrics;
     private readonly Counter<long> _reviews;
     private readonly Dictionary<string, long[]> _reads = Kinds.Values.ToDictionary(k => k, _ => new long[2]); // [hits, misses]
 
-    public CatalogMetrics(IMeterFactory meterFactory)
+    public CatalogMetrics(IMeterFactory meterFactory, ReadMetrics readMetrics)
     {
+        _readMetrics = readMetrics;
         var meter = meterFactory.Create(MeterName);
-        _read = meter.CreateHistogram<double>("catalog_read_seconds", "s");
         _search = meter.CreateHistogram<double>("search_seconds", "s");
         _getPricing = meter.CreateHistogram<double>("get_pricing_seconds", "s");
         _reviews = meter.CreateCounter<long>("reviews_total");
@@ -32,7 +34,7 @@ public sealed class CatalogMetrics
     /// <param name="endpoint"><c>list_categories</c>, <c>search_products</c> or <c>get_product</c>.</param>
     public void Read(string endpoint, bool hit, double seconds)
     {
-        _read.Record(seconds, new("endpoint", endpoint), new("cache", hit ? "hit" : "miss"));
+        _readMetrics.Record(endpoint, hit, seconds); // the shared catalog_read_seconds (plan R3)
         Interlocked.Increment(ref _reads[Kinds[endpoint]][hit ? 0 : 1]);
     }
 

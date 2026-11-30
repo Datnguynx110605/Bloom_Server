@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Bloom.Shared.Caching;
 using Google.Protobuf;
 using StackExchange.Redis;
 
@@ -10,11 +11,13 @@ public readonly record struct CacheRead<T>(T? Value, bool Failed) where T : clas
 
 /// <summary>
 /// Cache-aside store of 08-catalog §6.3 (plan R10). Redis being down never fails a caller: reads miss, writes are skipped,
-/// invalidation is logged and the entries expire after the 10 minute TTL.
+/// invalidation is dropped (D9) and the entries expire after the 10 minute TTL.
 /// </summary>
-public sealed class CatalogCache(IConnectionMultiplexer redis, ILogger<CatalogCache> logger)
+public sealed class CatalogCache(IConnectionMultiplexer redis, ReadCache reads)
 {
     public const string CategoriesKey = "categories";
+    public const string AdminProductsKey = "admin:products";
+    public const string AdminReviewsKey = "admin:reviews";
     private const string VersionKey = "catalog:version";
     private static readonly TimeSpan Ttl = TimeSpan.FromMinutes(10);
 
@@ -22,6 +25,13 @@ public sealed class CatalogCache(IConnectionMultiplexer redis, ILogger<CatalogCa
     private static bool IsRedisFailure(Exception e) => e is RedisException or TimeoutException;
 
     public static string ProductKey(Guid id) => $"product:{id}";
+
+    public static string AdminProductKey(Guid id) => $"admin:product:{id}";
+
+    public static string ReviewsKey(Guid productId) => $"reviews:{productId}";
+
+    /// <summary>The per-user variant, which carries <c>my_review</c> (60 s TTL).</summary>
+    public static string ReviewsCustomerKey(Guid productId) => $"reviews:{productId}:customer";
 
     /// <summary>Search keys carry the listings version, so a version bump retires every old page at once. Callers sort <c>option_value_ids</c> first.</summary>
     public static string SearchKey(long version, IMessage request) =>
@@ -51,20 +61,16 @@ public sealed class CatalogCache(IConnectionMultiplexer redis, ILogger<CatalogCa
         catch (Exception e) when (IsRedisFailure(e)) { return null; }
     }
 
-    public async Task InvalidateAsync(IReadOnlyCollection<Guid> products, bool categories, bool listings)
+    /// <summary>Fire-and-forget: never awaited, never logged, never throws (D9).</summary>
+    public void Invalidate(IReadOnlyCollection<Guid> products, bool categories, bool listings)
     {
-        try
-        {
-            var db = redis.GetDatabase();
-            var keys = products.Select(p => (RedisKey)ProductKey(p)).ToList();
-            if (categories) keys.Add(CategoriesKey);
-            await Task.WhenAll(
-                keys.Count > 0 ? db.KeyDeleteAsync([.. keys]) : Task.CompletedTask,
-                listings ? db.StringIncrementAsync(VersionKey) : Task.CompletedTask);
-        }
-        catch (Exception e) when (IsRedisFailure(e))
-        {
-            logger.LogWarning(e, "Cache invalidation failed; the entries expire within {Minutes} minutes.", Ttl.TotalMinutes);
-        }
+        var keys = new List<RedisKey>();
+        foreach (var p in products) keys.AddRange([ProductKey(p), AdminProductKey(p), ReviewsKey(p), ReviewsCustomerKey(p)]);
+        if (products.Count > 0) keys.AddRange([AdminProductsKey, AdminReviewsKey]);
+        if (categories) keys.Add(CategoriesKey);
+        reads.Delete([.. keys]);
+        if (!listings) return;
+        try { redis.GetDatabase().StringIncrement(VersionKey, flags: CommandFlags.FireAndForget); }
+        catch (Exception e) when (IsRedisFailure(e)) { }
     }
 }

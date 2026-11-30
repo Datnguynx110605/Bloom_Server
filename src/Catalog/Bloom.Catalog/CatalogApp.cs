@@ -10,13 +10,13 @@ using Bloom.Catalog.Services;
 using Bloom.Catalog.Storage;
 using Bloom.Catalog.Worker;
 using Bloom.Shared;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Messaging;
 using Bloom.Shared.Observability;
 using Google.Protobuf.Reflection;
 using Google.Rpc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using StackExchange.Redis;
 
 namespace Bloom.Catalog;
 
@@ -61,15 +61,7 @@ public static class CatalogApp
             .AddConsumer<ReviewerNameConsumer>("customer-registered", ReviewerNameConsumer.Bindings[0])
             .AddConsumer<ReviewerNameConsumer>("contact-changed", ReviewerNameConsumer.Bindings[1])
             .AddConsumer<AccountDeletedConsumer>("account-deleted", AccountDeletedConsumer.Bindings);
-        builder.Services.AddSingleton<IConnectionMultiplexer>(_ =>
-        {
-            var redis = ConfigurationOptions.Parse(options.Redis);
-            redis.AbortOnConnectFail = false; // start and serve while Redis is down (plan R10)
-            redis.ConnectTimeout = 1000;
-            redis.AsyncTimeout = 1000;
-            redis.SyncTimeout = 1000; // commands queued while disconnected time out by this one, not AsyncTimeout
-            return ConnectionMultiplexer.Connect(redis);
-        });
+        builder.Services.AddSingleton(_ => BloomRedis.Connect(options.Redis)).AddBloomReadCache();
         builder.Services.AddSingleton<CatalogCache>();
         builder.Services.AddSingleton<IAmazonS3>(_ => new AmazonS3Client(
             new BasicAWSCredentials(options.Storage.AccessKey, options.Storage.SecretKey),

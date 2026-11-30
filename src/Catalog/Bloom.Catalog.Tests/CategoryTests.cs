@@ -192,7 +192,7 @@ public class CategoryTests(Containers containers)
         Assert.Equal("Seeded", Assert.Single(tree.EnumerateArray()).GetProperty("name").GetString());
         await (await CreateAsync(t, "Created", "created")).OkJsonAsync();
 
-        Assert.Contains(t.Logs.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("Cache invalidation failed"));
+        Assert.DoesNotContain(t.Logs.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("invalidation")); // D9: a failed delete is never logged
         await using var db = t.NewDb();
         Assert.Equal(2, db.Categories.Count());
     }
@@ -216,9 +216,8 @@ public class CategoryTests(Containers containers)
         Assert.Contains("GET\r\n", proxy.Received);
         Assert.DoesNotMatch(Set, proxy.Received); // R10: a failed read is a miss without SET
 
-        await (await CreateAsync(t, "During", "during")).OkJsonAsync(); // commit succeeds; the failed DEL is only logged
-        Assert.Contains(t.Logs.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("Cache invalidation failed")
-            && e.Message.Contains("RedisTimeoutException"));
+        await (await CreateAsync(t, "During", "during")).OkJsonAsync(); // commit succeeds; the DEL is fire-and-forget, so it neither waits nor logs
+        Assert.DoesNotContain(t.Logs.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("invalidation")); // D9
         await using var db = t.NewDb();
         Assert.Equal(2, db.Categories.Count());
     }

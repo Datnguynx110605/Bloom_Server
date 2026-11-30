@@ -28,7 +28,9 @@ public static class Api
         using var request = new HttpRequestMessage(method, path);
         if (body is not null) request.Content = JsonContent.Create(body, options: JsonSerializerOptions.Web);
         caller?.Apply(request);
-        return await catalog.Http.SendAsync(request, TestContext.Current.CancellationToken); // awaited, so the request outlives the send
+        var response = await catalog.Http.SendAsync(request, TestContext.Current.CancellationToken); // awaited, so the request outlives the send
+        await catalog.CacheSettledAsync();
+        return response;
     }
 
     /// <summary>Asserts HTTP 200 and returns the JSON body.</summary>

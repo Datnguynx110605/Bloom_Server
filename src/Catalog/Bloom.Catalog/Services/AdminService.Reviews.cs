@@ -1,8 +1,10 @@
+using Bloom.Catalog.Caching;
 using Bloom.Catalog.Context;
 using Bloom.Catalog.Data;
 using Bloom.Catalog.Errors;
 using Bloom.Catalog.Validation;
 using Bloom.Catalog.V1;
+using Bloom.Shared.Caching;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
@@ -33,16 +35,22 @@ public sealed partial class AdminService
             productId = Guid.TryParse(request.ProductId, out var parsed) ? parsed : throw CatalogErrors.Validation("product_id", "product_id must be a UUID.");
         var ct = context.CancellationToken;
 
-        var query = db.Reviews.AsNoTracking();
-        if (productId is not null) query = query.Where(r => r.ProductId == productId);
-        if (request.Status != "") query = query.Where(r => r.Status == request.Status);
-        var rows = await query.OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id)
-            .Skip(skip).Take(size)
-            .Select(r => new AdminReviewRow(r.Id, r.ProductId, r.AccountId, r.AuthorDisplay, r.Rating, r.Text, r.Status, r.HiddenBy, r.HiddenReason, r.Version, r.CreatedAt, r.UpdatedAt))
-            .ToListAsync(ct);
-        var response = new AdminListReviewsResponse { Total = await query.CountAsync(ct) };
-        response.Items.AddRange(rows.Select(ToAdminProto));
-        return response;
+        async Task<AdminListReviewsResponse> Load()
+        {
+            var query = db.Reviews.AsNoTracking();
+            if (productId is not null) query = query.Where(r => r.ProductId == productId);
+            if (request.Status != "") query = query.Where(r => r.Status == request.Status);
+            var rows = await query.OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id)
+                .Skip(skip).Take(size)
+                .Select(r => new AdminReviewRow(r.Id, r.ProductId, r.AccountId, r.AuthorDisplay, r.Rating, r.Text, r.Status, r.HiddenBy, r.HiddenReason, r.Version, r.CreatedAt, r.UpdatedAt))
+                .ToListAsync(ct);
+            var response = new AdminListReviewsResponse { Total = await query.CountAsync(ct) };
+            response.Items.AddRange(rows.Select(ToAdminProto));
+            return response;
+        }
+
+        return await reads.GetOrLoadFieldAsync("admin_list_reviews", CatalogCache.AdminReviewsKey, ReadCache.Field(request),
+            AdminListReviewsResponse.Parser, ReadCache.Shared, Load);
     }
 
     public override Task<AdminReview> HideReview(ModerateReviewRequest request, ServerCallContext context) => ModerateAsync(request, context, hide: true);
