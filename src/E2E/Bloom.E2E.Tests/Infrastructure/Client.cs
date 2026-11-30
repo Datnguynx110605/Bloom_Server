@@ -20,8 +20,8 @@ public sealed class Client
     private static readonly JsonElement EmptyObject = JsonDocument.Parse("{}").RootElement;
 
     // Identity hashes or verifies with Argon2id at m = 64 MiB (LLD 06 §6.1, ID-07); the load-test overlay caps the container at 320 MiB, so more
-    // than a few at once get it OOM-killed. These are the POST routes that reach PasswordHasher.Hash / Verify / VerifyDummy (Google sign-in does not).
-    private static readonly SemaphoreSlim PasswordHashing = new(2);
+    // than a few at once get it OOM-killed (two at once still did). These are the POST routes that reach PasswordHasher.Hash / Verify / VerifyDummy (Google sign-in does not).
+    private static readonly SemaphoreSlim PasswordHashing = new(1);
     private static readonly HashSet<string> Argon2Routes = new(StringComparer.OrdinalIgnoreCase)
     {
         "/api/auth/sign-in",
