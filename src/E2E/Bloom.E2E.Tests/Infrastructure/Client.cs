@@ -19,6 +19,18 @@ public sealed class Client
     private static readonly HttpClient Shared = new(new SocketsHttpHandler { UseCookies = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(60) };
     private static readonly JsonElement EmptyObject = JsonDocument.Parse("{}").RootElement;
 
+    // Identity hashes or verifies with Argon2id at m = 64 MiB (LLD 06 §6.1, ID-07); the load-test overlay caps the container at 320 MiB, so more
+    // than a few at once get it OOM-killed. These are the POST routes that reach PasswordHasher.Hash / Verify / VerifyDummy (Google sign-in does not).
+    private static readonly SemaphoreSlim PasswordHashing = new(2);
+    private static readonly HashSet<string> Argon2Routes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "/api/auth/sign-in",
+        "/api/auth/sign-up/complete",
+        "/api/auth/staff/invitations/accept",
+        "/api/auth/password-reset/confirm",
+        "/api/me/password",
+    };
+
     private readonly string _ip;
     private readonly Uri? _baseUri;
 
@@ -60,7 +72,18 @@ public sealed class Client
         for (int timeouts = 0, throttles = 0; ;)
         {
             using var request = Build(method, path, body, idempotencyKey, headers);
-            var response = await Shared.SendAsync(request, cancel); // awaited, so the request outlives the send
+            var gated = RunsArgon2(method, path);
+            if (gated) await PasswordHashing.WaitAsync(cancel);
+            HttpResponseMessage response;
+            try
+            {
+                response = await Shared.SendAsync(request, cancel); // awaited, so the request outlives the send
+            }
+            finally
+            {
+                if (gated) PasswordHashing.Release(); // held for the call only, not for the retry sleeps below
+            }
+
             TimeSpan wait;
             if (response.StatusCode == HttpStatusCode.GatewayTimeout && safeToRepeat && timeouts < MaxRetries)
             {
@@ -82,6 +105,9 @@ public sealed class Client
             await Task.Delay(wait, cancel);
         }
     }
+
+    internal static bool RunsArgon2(HttpMethod method, string path) =>
+        method == HttpMethod.Post && Argon2Routes.Contains(path.Split('?')[0].TrimEnd('/'));
 
     public async Task<JsonElement> GetJsonAsync(string path, IDictionary<string, string>? headers = null) =>
         await JsonAsync(await SendAsync(HttpMethod.Get, path, headers: headers));

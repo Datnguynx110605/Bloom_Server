@@ -48,6 +48,23 @@ public sealed class InfrastructureTests
         Assert.Equal(1, stub.Calls("/customer-get"));
     }
 
+    // Argon2id gate: only the POST routes that hash or verify a password take a slot (LLD 06 §6.1, ID-07).
+    [Theory]
+    [InlineData("POST", "/api/auth/sign-in", true)]
+    [InlineData("POST", "/api/auth/sign-up/complete", true)]
+    [InlineData("POST", "/api/auth/staff/invitations/accept", true)]
+    [InlineData("POST", "/api/auth/password-reset/confirm", true)]
+    [InlineData("POST", "/api/me/password", true)]
+    [InlineData("POST", "/api/auth/sign-in?x=1", true)]
+    [InlineData("GET", "/api/auth/sign-in", false)]
+    [InlineData("POST", "/api/auth/google", false)]
+    [InlineData("POST", "/api/auth/staff/mfa", false)]
+    [InlineData("POST", "/api/auth/sign-up/verify", false)]
+    [InlineData("POST", "/api/auth/password-reset/request", false)]
+    [InlineData("POST", "/auth/refresh", false)]
+    public void PasswordHashingGateCoversOnlyArgon2Routes(string method, string path, bool gated) =>
+        Assert.Equal(gated, Client.RunsArgon2(new HttpMethod(method), path));
+
     // Review Focus 2
     [Fact]
     public async Task PollReportsLastValueOnTimeout()
