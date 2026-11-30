@@ -10,6 +10,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- At most 2 tests at once (xunit.runner.json): the stack runs on a 2-CPU / 3.8 GiB VM and more parallel classes got the 320 MiB identity container OOM-killed. -->
+    <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Db.BackdateAsync: direct SQL on the stack's Postgres. -->
     <PackageReference Include="Npgsql" />
     <PackageReference Include="xunit.v3" />
