@@ -32,7 +32,7 @@ services:
     extra_hosts: !reset []
     cpus: !reset null
 
-  # ---- observability backends off (the otel-collector stays: services export to it and it is cheap) ----
+  # ---- all observability off to save VM memory (owner decision: identity/order were OOM-killed on the 3.8 GiB VM); services' OTLP exports to the missing collector just log errors ----
   grafana:
     profiles: [e2e-off]
     cpus: !reset null
@@ -46,6 +46,7 @@ services:
     profiles: [e2e-off]
     cpus: !reset null
   otel-collector:
+    profiles: [e2e-off]
     depends_on: !reset {} # tempo and loki are off; the collector only logs failed exports
     cpus: !reset null
 

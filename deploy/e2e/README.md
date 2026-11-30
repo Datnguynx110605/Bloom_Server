@@ -3,7 +3,7 @@
 Black-box tests of the whole backend through the gateway (`src/E2E/Bloom.E2E.Tests`). The stack is the load-test stack
 (`deploy/loadtest`, gateway and the 8 services, each as an `-api` and a `-worker`) with a few changes in `docker-compose.yml` here:
 
-- no CPU caps (memory limits unchanged), Grafana, Loki, Tempo and Prometheus off (profile `e2e-off`); the OpenTelemetry collector stays;
+- no CPU caps (memory limits unchanged), Grafana, Loki, Tempo, Prometheus and the OpenTelemetry collector off (profile `e2e-off`, to save VM memory);
 - Shippo and Stripe are the fakes: `Fulfillment__Shippo__BaseUrl` points at `http://fakes:8080/shippo/`, Stripe is paid by the tests
   (`Fakes__Stripe__PayFraction=0`), and the fakes post the Shippo tracking webhook to the gateway;
 - loopback ports for the tests: gateway `127.0.0.1:8088`, Mailpit `8025`, fakes `8090`, MinIO `9000`, Postgres `55432`.
