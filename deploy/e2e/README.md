@@ -6,7 +6,9 @@ Black-box tests of the whole backend through the gateway (`src/E2E/Bloom.E2E.Tes
 - no CPU caps (memory limits unchanged), Grafana, Loki, Tempo, Prometheus and the OpenTelemetry collector off (profile `e2e-off`, to save VM memory);
 - Shippo and Stripe are the fakes: `Fulfillment__Shippo__BaseUrl` points at `http://fakes:8080/shippo/`, Stripe is paid by the tests
   (`Fakes__Stripe__PayFraction=0`), and the fakes post the Shippo tracking webhook to the gateway;
-- loopback ports for the tests: gateway `127.0.0.1:8088`, Mailpit `8025`, fakes `8090`, MinIO `9000`, Postgres `55432`.
+- ports for the tests: gateway `127.0.0.1:8088`, fakes `127.0.0.1:8090`, MinIO `127.0.0.1:9000` and Postgres `127.0.0.1:55432` are bound to loopback.
+  Mailpit `8025` (and RabbitMQ `15672`) come from `deploy/loadtest/docker-compose.yml` and are published on all interfaces; the tests reach them on
+  `127.0.0.1` only because Colima forwards the port there;
 
 Mail goes to Mailpit, so sign-up codes and staff invitations are read from it. The admin is the one seeded by `deploy/loadtest/seed-staff.sql`.
 **DEV-ONLY KEYS:** everything comes from `deploy/loadtest/loadtest.env`; see the warning in `deploy/loadtest/README.md`.
@@ -25,6 +27,32 @@ The script builds the 11 images one at a time (`build <service>`; `up --build` b
 NuGet cache mount), starts the stack (`up -d --wait`, once more if that fails), waits up to 90 s until the gateway answers an admin call
 (RabbitMQ needs about 70 s after a create), runs `dotnet test src/E2E/Bloom.E2E.Tests` with `BLOOM_E2E_URL=http://127.0.0.1:8088`, and exits
 with the test exit code. The first start builds the images (several minutes).
+
+## Full run vs per-group runs
+
+On the 2-CPU / 3.8 GiB Colima VM, `run.sh` without a filter does not finish: the VM's OOM killer takes out `identity-api` or `order-api` about 21-27 minutes
+in, and every later test then fails with 503. The cause is memory, not a test: about 20 .NET services each grow to roughly 150 MiB as the run goes on.
+The accepted evidence on that VM is the per-group `--filter` runs below (one per task of the plan, `docs/superpowers/plans/2026-11-29-e2e-api-tests.md`);
+each ends with the stack removed.
+
+| Group | Filter |
+|---|---|
+| Smoke | `FullyQualifiedName~SmokeTests` |
+| Identity, gateway | `FullyQualifiedName~Api.IdentityApiTests\|FullyQualifiedName~Api.GatewayApiTests` |
+| Catalog | `FullyQualifiedName~Api.CatalogApiTests` |
+| Order, payment | `FullyQualifiedName~Api.OrderApiTests\|FullyQualifiedName~Api.PaymentApiTests` |
+| Launch, inventory | `FullyQualifiedName~Api.LaunchApiTests\|FullyQualifiedName~Api.InventoryApiTests` |
+| Fulfillment, notification, DLQ | `FullyQualifiedName~Api.FulfillmentApiTests\|FullyQualifiedName~Api.NotificationApiTests\|FullyQualifiedName~Api.DlqApiTests` |
+| Launch, pre-order flows | `FullyQualifiedName~Flows.LaunchFlowTests\|FullyQualifiedName~Flows.PreorderFlowTests` |
+| Purchase, payment, cancellation flows | `FullyQualifiedName~Flows.PurchaseFlowTests\|FullyQualifiedName~Flows.PaymentFlowTests\|FullyQualifiedName~Flows.CancellationFlowTests` |
+| Return, delivery-failure flows | `FullyQualifiedName~Flows.ReturnFlowTests\|FullyQualifiedName~Flows.DeliveryFailureFlowTests` |
+
+- **One test at a time.** `xunit.runner.json` sets `maxParallelThreads` to 1: with two tests at once the 320 MiB identity container was still OOM-killed
+  (after about 14 minutes). A full run therefore takes 31 minutes or more, including the expired-pass test (LCH-R09), which waits about 11 minutes.
+- **A bigger VM.** With about 6 GiB of VM memory a full run should fit, and `maxParallelThreads` can be raised again (not tried).
+- **Password hashing goes through a gate of 1.** `Client` lets one request at a time run the POST routes that hash with Argon2id (sign-in, sign-up
+  complete, staff invitation accept, password-reset confirm, change password). Each hash takes 64 MiB (LLD 06 §6.1) and the load-test overlay caps
+  identity at 320 MiB, so a few at once got it OOM-killed. A new password route must be added to `Client.Argon2Routes`.
 
 ## Cleanup
 
@@ -50,8 +78,8 @@ docker image ls 'bloom-lt-*'   # lists nothing
 ```
 
 It may also leave base images it pulled: `mcr.microsoft.com/dotnet/sdk:10.0`, `mcr.microsoft.com/dotnet/aspnet:10.0`, `postgres:17.6`,
-`rabbitmq:4.1.4-management`, `redis:8.2.3`, `axllent/mailpit:v1.27.10`, `alpine/minio:RELEASE.2025-10-15T17-29-55Z`,
-`amazon/aws-cli:2.40.1` and `otel/opentelemetry-collector-contrib:0.140.0`. These are shared with the dev stack (`deploy/compose`) and the
+`rabbitmq:4.1.4-management`, `redis:8.2.3`, `axllent/mailpit:v1.27.10`, `alpine/minio:RELEASE.2025-10-15T17-29-55Z` and
+`amazon/aws-cli:2.40.1`. These are shared with the dev stack (`deploy/compose`) and the
 load-test stack, so remove them only if you do not use those either (`docker image rm <name>`).
 
 ## Tests without a stack
