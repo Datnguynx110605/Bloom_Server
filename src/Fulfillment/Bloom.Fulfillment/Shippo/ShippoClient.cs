@@ -3,10 +3,9 @@ using System.Text.Json;
 
 namespace Bloom.Fulfillment.Shippo;
 
-/// <summary>Plan R13: <c>HttpClient</c> + <c>System.Text.Json</c> against Shippo's REST API. The base address, key header and 10 s timeout are set where the client is registered.</summary>
+/// <summary>Plan R13: <c>HttpClient</c> + <c>System.Text.Json</c> against Shippo's REST API. The base address (<c>Fulfillment:Shippo:BaseUrl</c>), key header and 10 s timeout are set where the client is registered.</summary>
 public sealed class ShippoClient(HttpClient http, FulfillmentOptions options) : IShippo
 {
-    public static readonly Uri BaseAddress = new("https://api.goshippo.com/");
     public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
     public const string MetadataPrefix = "bloom:";
 

@@ -8,6 +8,7 @@ namespace Bloom.LoadTest.Fakes;
 /// <summary>
 /// Plays the customer: for each queued session, after <c>PayDelayMs</c> it pays the session and POSTs a signed
 /// <c>checkout.session.completed</c> to <c>WebhookUrl</c>. A non-2xx answer or an exception is retried after 1 s, 2 s, 4 s, then counted as failed.
+/// <see cref="SendCompletedAsync"/> sends that event on demand (the <c>/_e2e</c> controls) and <see cref="PostShippoTrackAsync"/> posts Shippo's track-updated webhook.
 /// </summary>
 public sealed class Webhooks(StripeFake stripe, IHttpClientFactory http, IConfiguration config) : BackgroundService
 {
@@ -20,6 +21,7 @@ public sealed class Webhooks(StripeFake stripe, IHttpClientFactory http, IConfig
     private readonly int _delayMs = config.GetValue("Fakes:Stripe:PayDelayMs", 2000);
     private readonly int _ips = config.GetValue("Fakes:Stripe:WebhookIps", 12);
     private readonly string? _url = config["Fakes:Stripe:WebhookUrl"];
+    private readonly string? _shippoUrl = config["Fakes:Shippo:WebhookUrl"];
     private readonly string _secret = config["Fakes:Stripe:WebhookSecret"] ?? "";
     private int _next, _delivered, _failed;
 
@@ -44,43 +46,58 @@ public sealed class Webhooks(StripeFake stripe, IHttpClientFactory http, IConfig
         try
         {
             await Task.Delay(_delayMs, ct);
-            if (stripe.Pay(id) is not { } s) return;
-            var body = JsonSerializer.Serialize(new
-            {
-                id = $"evt_test_{Guid.NewGuid()}", @object = "event", type = "checkout.session.completed", created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                data = new
-                {
-                    @object = new
-                    {
-                        id = s.Id, @object = "checkout.session", status = s.Status, payment_status = s.PaymentStatus, payment_intent = s.PaymentIntentId,
-                        metadata = new { order_id = s.OrderId, payment_id = s.PaymentId },
-                    },
-                },
-            });
-            var ip = $"100.127.0.{(Interlocked.Increment(ref _next) - 1) % _ips + 1}";
-            for (var attempt = 0; ; attempt++)
-            {
-                if (await PostAsync(body, ip, ct)) { Interlocked.Increment(ref _delivered); return; }
-                if (attempt == Backoff.Length) { Interlocked.Increment(ref _failed); return; }
-                await Task.Delay(Backoff[attempt], ct);
-            }
+            if (stripe.Pay(id) is { } s) await SendCompletedAsync(s, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { } // shutting down
     }
 
-    private async Task<bool> PostAsync(string body, string ip, CancellationToken ct)
+    /// <summary>POSTs the signed <c>checkout.session.completed</c> of <paramref name="s"/>, retrying after 1 s, 2 s, 4 s. True when the endpoint accepted it, false when it was counted as failed.</summary>
+    public async Task<bool> SendCompletedAsync(StripeFake.Session s, CancellationToken ct)
+    {
+        var body = JsonSerializer.Serialize(new
+        {
+            id = $"evt_test_{s.Id}",
+            @object = "event",
+            type = "checkout.session.completed",
+            created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            data = new
+            {
+                @object = new
+                {
+                    id = s.Id,
+                    @object = "checkout.session",
+                    status = s.Status,
+                    payment_status = s.PaymentStatus,
+                    payment_intent = s.PaymentIntentId,
+                    metadata = new { order_id = s.OrderId, payment_id = s.PaymentId },
+                },
+            },
+        });
+        for (var attempt = 0; ; attempt++)
+        {
+            if (await PostAsync(_url, body, true, ct) is >= 200 and < 300) { Interlocked.Increment(ref _delivered); return true; }
+            if (attempt == Backoff.Length) { Interlocked.Increment(ref _failed); return false; }
+            await Task.Delay(Backoff[attempt], ct);
+        }
+    }
+
+    /// <summary>One unsigned POST of Shippo's track-updated webhook (the secret is in the URL). Returns the gateway's status code, 502 when it cannot be reached.</summary>
+    public Task<int> PostShippoTrackAsync(string trackingNumber, CancellationToken ct) =>
+        PostAsync(_shippoUrl, JsonSerializer.Serialize(new { data = new { tracking_number = trackingNumber } }), false, ct);
+
+    private async Task<int> PostAsync(string? url, string body, bool sign, CancellationToken ct)
     {
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, _url) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
-            request.Headers.TryAddWithoutValidation("Stripe-Signature", Sign(body, _secret, DateTimeOffset.UtcNow));
-            request.Headers.TryAddWithoutValidation("X-Forwarded-For", ip);
+            using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+            if (sign) request.Headers.TryAddWithoutValidation("Stripe-Signature", Sign(body, _secret, DateTimeOffset.UtcNow));
+            request.Headers.TryAddWithoutValidation("X-Forwarded-For", $"100.127.0.{(Interlocked.Increment(ref _next) - 1) % _ips + 1}");
             using var response = await http.CreateClient(ClientName).SendAsync(request, ct);
-            return response.IsSuccessStatusCode;
+            return (int)response.StatusCode;
         }
         catch (Exception) when (!ct.IsCancellationRequested)
         {
-            return false;
+            return 502;
         }
     }
 

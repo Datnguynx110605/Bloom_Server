@@ -1,0 +1,81 @@
+# E2E overlay (plan 2026-11-29-e2e-api-tests). Layered on the dev file and the load-test overlay, in this order:
+#   docker compose -p bloom-e2e --env-file deploy/loadtest/loadtest.env \
+#     -f deploy/compose/docker-compose.yml -f deploy/loadtest/docker-compose.yml -f deploy/e2e/docker-compose.yml up -d --build --wait
+# Normally started only by deploy/e2e/run.sh. Same stack as the load test, tuned for correctness tests, not for a CPU budget:
+# no CPU caps (the load-test caps are a measurement budget, not a limit the tests need; test classes run in parallel on the Docker VM), memory limits unchanged, the heavy observability backends off,
+# Shippo and Stripe served by the fakes, and the ports the tests need published on loopback.
+
+services:
+  # ---- ports the tests use (all loopback; the gateway's 127.0.0.1:8088 comes from the load-test overlay) ----
+  postgres:
+    ports: !override ["127.0.0.1:55432:5432"] # Db.BackdateAsync moves timestamps into the past
+    cpus: !reset null
+  minio:
+    ports: !override ["127.0.0.1:9000:9000"] # the image upload test PUTs to the presigned URL
+    cpus: !reset null
+  fakes:
+    ports: ["127.0.0.1:8090:8080"]
+    environment:
+      Fakes__Stripe__PayFraction: "0" # tests pay by hand through /_e2e/stripe/sessions/{id}/pay
+      Fakes__Shippo__WebhookUrl: http://gateway:8080/webhooks/shippo/${LT_SHIPPO_WEBHOOK_SECRET}
+    cpus: !reset null
+
+  # ---- Shippo goes to the fake (Task 1: Fulfillment:Shippo:BaseUrl, used as given, so the trailing slash matters) ----
+  fulfillment-api:
+    environment:
+      Fulfillment__Shippo__BaseUrl: http://fakes:8080/shippo/
+    extra_hosts: !reset [] # the load-test blackhole of api.goshippo.com is not needed any more
+    cpus: !reset null
+  fulfillment-worker:
+    environment:
+      Fulfillment__Shippo__BaseUrl: http://fakes:8080/shippo/
+    extra_hosts: !reset []
+    cpus: !reset null
+
+  # ---- all observability off to save VM memory (owner decision: identity/order were OOM-killed on the 3.8 GiB VM); services' OTLP exports to the missing collector just log errors ----
+  grafana:
+    profiles: [e2e-off]
+    cpus: !reset null
+  loki:
+    profiles: [e2e-off]
+    cpus: !reset null
+  tempo:
+    profiles: [e2e-off]
+    cpus: !reset null
+  prometheus:
+    profiles: [e2e-off]
+    cpus: !reset null
+  otel-collector:
+    profiles: [e2e-off]
+    depends_on: !reset {} # tempo and loki are off; the collector only logs failed exports
+    cpus: !reset null
+
+  # ---- the remaining services only lose their CPU cap ----
+  rabbitmq: {cpus: !reset null}
+  mailpit: {cpus: !reset null}
+  minio-init: {cpus: !reset null}
+  gateway-redis: {cpus: !reset null}
+  catalog-redis: {cpus: !reset null}
+  identity-redis: {cpus: !reset null}
+  notification-redis: {cpus: !reset null}
+  launch-redis: {cpus: !reset null}
+  db-init: {cpus: !reset null}
+  migrate: {cpus: !reset null}
+  seed-staff: {cpus: !reset null}
+  gateway-api: {cpus: !reset null}
+  gateway-worker: {cpus: !reset null}
+  identity-api: {cpus: !reset null}
+  identity-worker: {cpus: !reset null}
+  catalog-api: {cpus: !reset null}
+  catalog-worker: {cpus: !reset null}
+  inventory-api: {cpus: !reset null}
+  inventory-worker: {cpus: !reset null}
+  launch-api: {cpus: !reset null}
+  launch-worker: {cpus: !reset null}
+  order-api: {cpus: !reset null}
+  order-worker: {cpus: !reset null}
+  payment-api: {cpus: !reset null}
+  payment-worker: {cpus: !reset null}
+  notification-api: {cpus: !reset null}
+  notification-worker: {cpus: !reset null}
+  # k6 and verify (profile loadtest) are never started here.

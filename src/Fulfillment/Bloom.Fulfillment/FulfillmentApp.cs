@@ -62,7 +62,7 @@ public static class FulfillmentApp
         builder.Services.AddGrpcClient<InventoryStock.InventoryStockClient>(o => o.Address = new Uri(options.Inventory));
         builder.Services.AddHttpClient<IShippo, ShippoClient>(c =>
         {
-            c.BaseAddress = ShippoClient.BaseAddress;
+            c.BaseAddress = new Uri(options.Shippo.BaseUrl);
             c.Timeout = ShippoClient.Timeout;
             c.DefaultRequestHeaders.Authorization = new("ShippoToken", options.Shippo.ApiKey);
         });

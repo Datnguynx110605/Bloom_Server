@@ -5,6 +5,9 @@
     <Project Path="src/Catalog/Bloom.Catalog.Tests/Bloom.Catalog.Tests.csproj" />
     <Project Path="src/Catalog/Bloom.Catalog/Bloom.Catalog.csproj" />
   </Folder>
+  <Folder Name="/src/E2E/">
+    <Project Path="src/E2E/Bloom.E2E.Tests/Bloom.E2E.Tests.csproj" />
+  </Folder>
   <Folder Name="/src/Fulfillment/">
     <Project Path="src/Fulfillment/Bloom.Fulfillment.Contracts/Bloom.Fulfillment.Contracts.csproj" />
     <Project Path="src/Fulfillment/Bloom.Fulfillment.Tests/Bloom.Fulfillment.Tests.csproj" />

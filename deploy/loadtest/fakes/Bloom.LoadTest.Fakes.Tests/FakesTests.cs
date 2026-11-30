@@ -53,7 +53,7 @@ public sealed class FakesTests
         public ValueTask DisposeAsync() => app.DisposeAsync();
     }
 
-    private static async Task<(WebApplication App, HttpClient Http)> StartFakesAsync(string? webhookUrl = null, string payFraction = "1", string payDelayMs = "0")
+    private static async Task<(WebApplication App, HttpClient Http)> StartFakesAsync(string? webhookUrl = null, string payFraction = "1", string payDelayMs = "0", string? shippoWebhookUrl = null)
     {
         var app = FakesApp.Build([], b =>
         {
@@ -62,6 +62,7 @@ public sealed class FakesTests
             b.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Fakes:Stripe:WebhookUrl"] = webhookUrl,
+                ["Fakes:Shippo:WebhookUrl"] = shippoWebhookUrl,
                 ["Fakes:Stripe:WebhookSecret"] = Secret,
                 ["Fakes:Stripe:PayFraction"] = payFraction,
                 ["Fakes:Stripe:PayDelayMs"] = payDelayMs,
@@ -172,6 +173,158 @@ public sealed class FakesTests
 
         Assert.Equal(1, await Stat(http, "webhooksFailed"));
         Assert.Equal(4, receiver.Count);
+    }
+
+    private static async Task<JsonNode> BuyLabel(HttpClient http, string metadata)
+    {
+        var shipment = await Json(await http.PostAsJsonAsync("/shippo/shipments/", new { metadata }, Ct));
+        var rate = (string?)shipment["rates"]!.AsArray().First(r => (string?)r!["servicelevel"]!["token"] == "usps_ground_advantage")!["object_id"];
+        return await Json(await http.PostAsJsonAsync("/shippo/transactions/", new { rate, label_file_type = "PDF", metadata, async = false }, Ct));
+    }
+
+    // LLD 05 (Shippo): the five calls of ShippoClient, in Shippo's JSON shapes.
+    [Fact]
+    public async Task ShippoLabelRoundTrip()
+    {
+        var (app, http) = await StartFakesAsync();
+        await using var _ = app;
+        var shipment = await Json(await http.PostAsJsonAsync("/shippo/shipments/", new { }, Ct));
+        Assert.Equal(["usps_ground_advantage", "usps_priority_express"], shipment["rates"]!.AsArray().Select(r => (string?)r!["servicelevel"]!["token"]));
+
+        var label = await BuyLabel(http, "bloom:s-1");
+
+        Assert.Equal("SUCCESS", (string?)label["status"]);
+        Assert.False(string.IsNullOrEmpty((string?)label["tracking_number"]));
+        Assert.StartsWith("https://", (string?)label["label_url"]);
+        var listed = (await Json(await http.GetAsync("/shippo/transactions/?results=100&page=1", Ct)))["results"]!.AsArray().Single()!;
+        Assert.Equal((string?)label["object_id"], (string?)listed["object_id"]);
+        Assert.Equal("bloom:s-1", (string?)listed["metadata"]);
+        var track = await Json(await http.GetAsync($"/shippo/tracks/usps/{(string?)label["tracking_number"]}", Ct));
+        Assert.Equal("PRE_TRANSIT", (string?)track["tracking_status"]!["status"]);
+        var found = await Json(await http.GetAsync("/_e2e/shippo/labels?metadata=bloom:s-1", Ct));
+        Assert.Equal((string?)label["tracking_number"], (string?)found["trackingNumber"]);
+        Assert.Equal((string?)label["object_id"], (string?)found["transactionId"]);
+        Assert.False((bool)found["voided"]!);
+        Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync("/_e2e/shippo/labels?metadata=bloom:none", Ct)).StatusCode);
+    }
+
+    [Fact]
+    public async Task ShippoTransactionsPageNewestFirstWithAbsoluteNext()
+    {
+        var (app, http) = await StartFakesAsync();
+        await using var _ = app;
+        for (var i = 1; i <= 101; i++) await BuyLabel(http, $"bloom:s-{i}");
+
+        var first = await Json(await http.GetAsync("/shippo/transactions/?results=100&page=1", Ct));
+
+        Assert.Equal(100, first["results"]!.AsArray().Count);
+        Assert.Equal("bloom:s-101", (string?)first["results"]![0]!["metadata"]);
+        var next = (string?)first["next"];
+        Assert.Equal("http://localhost/shippo/transactions/?results=100&page=2", next);
+        var second = await Json(await http.GetAsync(next, Ct));
+        Assert.Equal("bloom:s-1", (string?)second["results"]!.AsArray().Single()!["metadata"]);
+        Assert.Null((string?)second["next"]);
+    }
+
+    // The tracking-webhook of LLD 05: the secret is in the URL, so the fake sends no signature.
+    [Fact]
+    public async Task ShippoTrackControlChangesStatusAndPostsWebhook()
+    {
+        await using var receiver = await Receiver.StartAsync();
+        var (app, http) = await StartFakesAsync(shippoWebhookUrl: receiver.Url);
+        await using var _ = app;
+        var number = (string)(await BuyLabel(http, "bloom:s-1"))["tracking_number"]!;
+
+        var response = await http.PostAsJsonAsync($"/_e2e/shippo/tracks/{number}", new { status = "DELIVERED" }, Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var (body, headers) = receiver.Wait(1, TimeSpan.FromSeconds(5));
+        Assert.Equal(number, (string?)JsonNode.Parse(body)!["data"]!["tracking_number"]);
+        Assert.StartsWith("100.127.0.", headers["X-Forwarded-For"]);
+        Assert.False(headers.ContainsKey("Stripe-Signature"));
+        var track = await Json(await http.GetAsync($"/shippo/tracks/usps/{number}", Ct));
+        Assert.Equal("DELIVERED", (string?)track["tracking_status"]!["status"]);
+    }
+
+    [Fact]
+    public async Task ShippoTrackControlRejectsUnknownStatus()
+    {
+        var (app, http) = await StartFakesAsync();
+        await using var _ = app;
+
+        var response = await http.PostAsJsonAsync("/_e2e/shippo/tracks/TRK1", new { status = "PRE_TRANSIT" }, Ct);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task ShippoRefundVoidsLabel()
+    {
+        var (app, http) = await StartFakesAsync();
+        await using var _ = app;
+        var transaction = (string)(await BuyLabel(http, "bloom:s-1"))["object_id"]!;
+
+        var refund = await http.PostAsJsonAsync("/shippo/refunds/", new { transaction, async = false }, Ct);
+
+        Assert.Equal("SUCCESS", (string?)(await Json(refund))["status"]);
+        Assert.True((bool)(await Json(await http.GetAsync("/_e2e/shippo/labels?metadata=bloom:s-1", Ct)))["voided"]!);
+        Assert.Equal(HttpStatusCode.NotFound, (await http.PostAsJsonAsync("/shippo/refunds/", new { transaction = "tx-none" }, Ct)).StatusCode);
+    }
+
+    // With PayFraction 0 nothing pays itself, the e2e test decides when the customer pays.
+    [Fact]
+    public async Task StripeManualPayDeliversWebhookOnce()
+    {
+        await using var receiver = await Receiver.StartAsync();
+        var (app, http) = await StartFakesAsync(receiver.Url, payFraction: "0");
+        await using var _ = app;
+        var id = (string)(await Json(await CreateSession(http, "k1", In(31), orderId: "order-42")))["id"]!;
+
+        var response = await http.PostAsync($"/_e2e/stripe/sessions/{id}/pay", null, Ct);
+
+        Assert.True((bool)(await Json(response))["delivered"]!);
+        var (body, headers) = receiver.Wait(1, TimeSpan.FromSeconds(5));
+        Assert.True(WebhookSignature.Verify(headers["Stripe-Signature"], Encoding.UTF8.GetBytes(body), Secret, DateTimeOffset.UtcNow));
+        Assert.Equal(id, (string?)JsonNode.Parse(body)!["data"]!["object"]!["id"]);
+        await Task.Delay(300, Ct);
+        Assert.Equal(1, receiver.Count);
+        Assert.Equal("complete", (string?)(await Json(await http.GetAsync($"/v1/checkout/sessions/{id}", Ct)))["status"]);
+    }
+
+    [Fact]
+    public async Task StripeManualPayOnExpiredSessionIs409()
+    {
+        await using var receiver = await Receiver.StartAsync();
+        var (app, http) = await StartFakesAsync(receiver.Url, payFraction: "0");
+        await using var _ = app;
+        var id = (string)(await Json(await CreateSession(http, "k1", In(31))))["id"]!;
+        await http.PostAsync($"/v1/checkout/sessions/{id}/expire", new FormUrlEncodedContent([]), Ct); // the Stripe route reads a form, like Payment's client sends
+
+        var response = await http.PostAsync($"/_e2e/stripe/sessions/{id}/pay", null, Ct);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal(0, receiver.Count);
+        Assert.Equal(HttpStatusCode.NotFound, (await http.PostAsync("/_e2e/stripe/sessions/cs_none/pay", null, Ct)).StatusCode);
+    }
+
+    // BI-03: Stripe delivers at least once.
+    [Fact]
+    public async Task StripeWebhookReplayResendsSameSession()
+    {
+        await using var receiver = await Receiver.StartAsync();
+        var (app, http) = await StartFakesAsync(receiver.Url, payFraction: "0");
+        await using var _ = app;
+        var id = (string)(await Json(await CreateSession(http, "k1", In(31))))["id"]!;
+        Assert.Equal(HttpStatusCode.Conflict, (await http.PostAsync($"/_e2e/stripe/sessions/{id}/webhook", null, Ct)).StatusCode); // not paid yet
+        await http.PostAsync($"/_e2e/stripe/sessions/{id}/pay", null, Ct);
+
+        var replay = await http.PostAsync($"/_e2e/stripe/sessions/{id}/webhook", null, Ct);
+
+        Assert.True((bool)(await Json(replay))["delivered"]!);
+        var (first, _) = receiver.Wait(1, TimeSpan.FromSeconds(5));
+        var (second, _) = receiver.Wait(2, TimeSpan.FromSeconds(5));
+        Assert.Equal(id, (string?)JsonNode.Parse(second)!["data"]!["object"]!["id"]);
+        Assert.Equal((string?)JsonNode.Parse(first)!["id"], (string?)JsonNode.Parse(second)!["id"]); // the same event, as Stripe redelivers it (Payment dedupes by event id)
     }
 
     [Fact]

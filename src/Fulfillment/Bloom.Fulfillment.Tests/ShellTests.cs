@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Bloom.Fulfillment.Context;
 using Bloom.Fulfillment.Errors;
+using Bloom.Fulfillment.Shippo;
 using Bloom.Order.Contracts;
 using Bloom.Payment.Contracts;
 using Bloom.Shared.Errors;
@@ -8,6 +9,7 @@ using Bloom.Shared.Messaging;
 using Grpc.Core;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Bloom.Fulfillment.Tests;
 
@@ -47,6 +49,25 @@ public class ShellTests(Containers containers)
     {
         var e = Assert.Throws<InvalidOperationException>(() => Build("api", new() { [key] = "-1" }));
         Assert.Contains(key, e.Message);
+    }
+
+    private static string ShippoBaseAddress(WebApplication app) =>
+        app.Services.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(IShippo)).BaseAddress!.ToString();
+
+    [Fact]
+    public void ShippoBaseUrlDefaultsToShippo() =>
+        Assert.Equal("https://api.goshippo.com/", ShippoBaseAddress(Build("api")));
+
+    [Fact]
+    public void ShippoBaseUrlOverrideIsUsed() =>
+        Assert.Equal("http://shippo-fake:8080/", ShippoBaseAddress(Build("api", new() { ["Fulfillment:Shippo:BaseUrl"] = "http://shippo-fake:8080/" })));
+
+    // P-6: on Unix "/v1" parses as the absolute URL file:///v1.
+    [Theory, InlineData("/v1"), InlineData("ftp://x")]
+    public void ShippoBaseUrlMustBeAbsoluteHttp(string value)
+    {
+        var e = Assert.Throws<InvalidOperationException>(() => Build("api", new() { ["Fulfillment:Shippo:BaseUrl"] = value }));
+        Assert.Contains("Fulfillment:Shippo:BaseUrl", e.Message);
     }
 
     public static TheoryData<string, StatusCode> ReasonTable() => new()
