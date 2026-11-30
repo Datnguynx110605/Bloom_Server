@@ -13,7 +13,7 @@ namespace Bloom.E2E.Tests.Flows;
 public sealed class ReturnFlowTests
 {
     [Fact]
-    public async Task CustomerReturnsTwoDevicesInTwoRequestsAndGetsEachShareThenThePlanAndThenTheExpressFee() // HLD §8.4, RET-R01, R02, R03, R04, R05, R06, R09, R11, R12, R13, WAR-R05, ORD-R07, LLD 05 §6.4, §6.4.1, LLD 03 §6.7, O-19, F-09, F-11
+    public async Task CustomerReturnsTwoDevicesInTwoRequestsAndGetsEachShareThenThePlanAndThenTheExpressFee() // HLD §8.4, RET-R01, R02, R03, R04, R05, R06, R09, R11, R12, R13, WAR-R05, ORD-R07, LLD 05 §6.4, §6.4.1, LLD 03 §6.7, O-19, F-11
     {
         Stack.Require();
         var admin = await Users.AdminAsync();
@@ -86,7 +86,7 @@ public sealed class ReturnFlowTests
         await NotificationAsync(ann, "refund.issued", Dollars(secondRefund));
         var view = await Poll.UntilAsync(() => PaymentViewAsync(admin, orderId), v => Items(v, "refunds").Count(r => Text(r, "status") == "succeeded") == 2, "both refunds to succeed", TimeSpan.FromSeconds(60));
         Assert.Equal(new[] { firstRefund, secondRefund }.Order(), Items(view, "refunds").Select(r => Cents(r, "amountCents")).Order());
-        Assert.Equal(Cents(order, "totalCents"), Cents(view.GetProperty("payment"), "refundedCents")); // everything paid is back, never more (RET-R12)
+        Assert.Equal(paid + Plan + fee, Cents(view.GetProperty("payment"), "refundedCents")); // everything paid is back, never more (RET-R12)
         await StockUntilAsync(parcel.SkuId, s => Cents(s, "returned") == 2, "2 returned units");
         Assert.Equal(0, Cents((await StockUntilAsync(parcel.SkuId, _ => true, "a stock row")), "available")); // none of them is for sale
     }
@@ -187,7 +187,9 @@ public sealed class ReturnFlowTests
         var support = await Users.StaffAsync("support");
         var parcel = await DeliveredAsync();
         var (ann, orderId) = (LaunchFlow.Patient(parcel.Customer), parcel.OrderId);
-        var total = Cents(await GetOrderAsync(ann, orderId), "totalCents");
+        var order = await GetOrderAsync(ann, orderId);
+        var total = 19_900 + Tax(19_900, Cents(order, "taxRateBp")); // one device, standard shipping is free (LLD 03 §6.3)
+        Assert.Equal(total, Cents(order, "totalCents"));
 
         var returnId = Id(await RequestAsync(ann, orderId));
         await (await TryRequestAsync(ann, orderId)).ExpectErrorAsync(400, "RETURN_QUANTITY_EXCEEDED"); // the one unit is in an open request
