@@ -27,7 +27,7 @@ public sealed class FulfillmentApiTests
 
     // ---- (b) no token, (c) wrong kind of caller, per route (LLD 07 §5.1, LLD 05 §5.1 roles) ----
 
-    /// <summary>Every staff route with the roles LLD 05 §5.1 lets call it. The gateway lets warehouse, support and admin in; the service narrows (plan R7).</summary>
+    /// <summary>Every staff route with the roles LLD 05 §5.1 lets call it. The gateway lets warehouse, support and admin in; the service narrows (§9).</summary>
     private static readonly (string Method, string Path, string[] Roles)[] StaffRoutes =
     [
         ("GET", "/tasks", Packers),
@@ -104,7 +104,7 @@ public sealed class FulfillmentApiTests
     // ---- (d) bad input and (e) unknown records ----
 
     [Fact]
-    public async Task WarehouseRoutesRefuseBadInputAndUnknownIds() // LLD 05 §5.4 VALIDATION_FAILED, NOT_FOUND; plan R10 (the field is named)
+    public async Task WarehouseRoutesRefuseBadInputAndUnknownIds() // LLD 05 §5.4 VALIDATION_FAILED, NOT_FOUND; the field is named in the error metadata
     {
         Stack.Require();
         var warehouse = await Users.StaffAsync("warehouse");
@@ -555,11 +555,13 @@ public sealed class FulfillmentApiTests
         Assert.Equal("resolved_refund", Text(recorded, "status"));
         Assert.Equal("returned_to_sender", Text(recorded, "kind"));
         Assert.Equal("resolved_refund", Text(await Client.JsonAsync(await Record(units, key)), "status")); // a retry with the key
+        var swapped = new[] { new { serial = first, outcome = "failed" }, new { serial = second, outcome = "sealed" } };
+        await (await Record(swapped, key)).ExpectErrorAsync(400, "IDEMPOTENCY_KEY_REUSED"); // the same key for another body: LLD 05 §5.1 RecordReturnedToSender, §5.4
         await (await Record(units)).ExpectErrorAsync(400, "INVALID_STATE");
         await WaitForStatusAsync(parcel.Customer, parcel.OrderId, "delivery_failed");
     }
 
-    [Fact(Skip = "DOC-MISMATCH: LLD 05 §5.1 ListReturns is Warehouse, code also allows Support (Caller.ReturnViewers)")]
+    [Fact(Skip = "DOC-MISMATCH LLD 05 §5.1: ListReturns is Warehouse, code also allows Support (Caller.ReturnViewers)")]
     public async Task SupportCannotListReturns() // LLD 05 §5.1 ListReturns (Warehouse), §5.4 ROLE_NOT_ALLOWED
     {
         Stack.Require();

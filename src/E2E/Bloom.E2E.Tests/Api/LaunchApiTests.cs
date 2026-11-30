@@ -19,7 +19,7 @@ namespace Bloom.E2E.Tests.Api;
 /// - <c>UNAVAILABLE</c> when catalog or Redis is down (§5.2, §8), and the audit and stage-changed messages (<c>identity.staff-action-recorded.v1</c>, <c>launch.stage-changed.v1</c>; the
 ///   catalog side of the stage event is in the catalog flow tests).
 /// - <c>ALLOCATION_DECREASE_NOT_ALLOWED</c> for lowering below held or sold units: it needs a hold.
-/// - Validation of the customer routes: their only input is the launch id, and a malformed or unknown id is <c>NOT_FOUND</c> (spec R8), which is tested.
+/// - Validation of the customer routes: their only input is the launch id, and an unknown id is <c>NOT_FOUND</c> (LLD 01 §5.4), which is tested; a malformed id is the same, doc-silent: code-only (owner item).
 /// </summary>
 public sealed class LaunchApiTests
 {
@@ -123,7 +123,7 @@ public sealed class LaunchApiTests
         var draft = await DraftAsync(admin);
         var anonymous = Users.Anonymous();
 
-        // A draft is never visible (spec R8).
+        // A draft is never visible (LLD 01 §5.1 GetLaunch, §5.4 NOT_FOUND).
         await (await anonymous.SendAsync(HttpMethod.Get, $"/api/launches/{draft.Id}")).ExpectErrorAsync(404, "NOT_FOUND");
 
         await PublishAsync(admin, draft.Id);
@@ -145,7 +145,7 @@ public sealed class LaunchApiTests
     }
 
     [Fact]
-    public async Task GetLaunchOfAnUnknownOrMalformedIdIs404() // LLD 01 §5.4 NOT_FOUND, spec R8
+    public async Task GetLaunchOfAnUnknownOrMalformedIdIs404() // LLD 01 §5.1 GetLaunch, §5.4 NOT_FOUND; a malformed id is doc-silent: code-only (owner item)
     {
         Stack.Require();
         var anonymous = Users.Anonymous();
@@ -338,7 +338,7 @@ public sealed class LaunchApiTests
         await (await PutAsync(admin, draft.Id, "/admission-rate", v => new { admissionRate = 0, version = v })).ExpectValidationAsync("admission_rate");
         await (await PutAsync(admin, draft.Id, "/admission-rate", v => new { admissionRate = 201, version = v })).ExpectValidationAsync("admission_rate"); // L-22
 
-        // A malformed launch id is a validation failure on admin methods (spec R8).
+        // A malformed launch id is a validation failure on admin methods (LLD 01 §5.4 VALIDATION_FAILED names the field; that a malformed id is one is doc-silent: code-only, owner item).
         await (await admin.Http.SendAsync(HttpMethod.Get, $"{Admin}/not-a-guid")).ExpectValidationAsync("launch_id");
         await (await admin.Http.SendAsync(HttpMethod.Put, $"{Admin}/not-a-guid/admission-rate", new { admissionRate = 1, version = 1 })).ExpectValidationAsync("launch_id");
     }
@@ -511,7 +511,7 @@ public sealed class LaunchApiTests
     }
 
     [Fact]
-    public async Task WaitingRoomOfAnUnknownLaunchIs404() // LLD 01 §5.4 NOT_FOUND, spec R8
+    public async Task WaitingRoomOfAnUnknownLaunchIs404() // LLD 01 §5.4 NOT_FOUND; a malformed id is doc-silent: code-only (owner item)
     {
         Stack.Require();
         var customer = await Users.GoogleCustomerAsync();

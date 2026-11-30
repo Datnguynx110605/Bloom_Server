@@ -8,6 +8,7 @@ namespace Bloom.LoadTest.Fakes;
 /// <summary>
 /// Plays the customer: for each queued session, after <c>PayDelayMs</c> it pays the session and POSTs a signed
 /// <c>checkout.session.completed</c> to <c>WebhookUrl</c>. A non-2xx answer or an exception is retried after 1 s, 2 s, 4 s, then counted as failed.
+/// <see cref="SendCompletedAsync"/> sends that event on demand (the <c>/_e2e</c> controls) and <see cref="PostShippoTrackAsync"/> posts Shippo's track-updated webhook.
 /// </summary>
 public sealed class Webhooks(StripeFake stripe, IHttpClientFactory http, IConfiguration config) : BackgroundService
 {

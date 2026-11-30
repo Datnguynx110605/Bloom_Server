@@ -53,7 +53,7 @@ public sealed class Client
     internal TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>
-    /// Opt-in for staff clients, which share the admin rate-limit bucket (120/min) across parallel tests: a 429 is waited out for its
+    /// Opt-in for staff clients, which share the admin rate-limit bucket (120/min) across tests (one test after another still spends the same minute): a 429 is waited out for its
     /// <c>Retry-After</c> (1 s when absent), at most 60 times, then returned. Off for customer and anonymous clients, so rate-limit tests see the 429.
     /// A 429 is answered by the gateway before the request reaches a service, so repeating any method is safe.
     /// </summary>

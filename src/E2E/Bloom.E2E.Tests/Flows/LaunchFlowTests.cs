@@ -268,7 +268,7 @@ public sealed class LaunchFlowTests
 
     /// <summary>
     /// The pass lifetime is 10 minutes (LCH-R09) and it is signed into the token and kept in Redis, not in the launch database, so there is nothing to backdate: this test waits it out.
-    /// It is its own class so xUnit runs it beside the other launch tests, and it takes about 11 minutes.
+    /// It is its own class so it is easy to filter out (<c>FullyQualifiedName!~AnExpiredPassFlow</c>), and it takes about 11 minutes (tests run one at a time, so the full run waits for it).
     /// </summary>
     public sealed class AnExpiredPassFlow
     {

@@ -200,7 +200,7 @@ public sealed class CatalogApiTests
 
         // VALIDATION_FAILED names the field.
         await (await admin.Http.SendAsync(HttpMethod.Post, $"{Admin}/categories", new { name = "  ", slug = "e2e-x-" + suffix })).ExpectValidationAsync("name");
-        await (await admin.Http.SendAsync(HttpMethod.Post, $"{Admin}/categories", new { name = new string('n', 101), slug = "e2e-x-" + suffix })).ExpectValidationAsync("name");
+        await (await admin.Http.SendAsync(HttpMethod.Post, $"{Admin}/categories", new { name = new string('n', 101), slug = "e2e-x-" + suffix })).ExpectValidationAsync("name"); // doc-silent: code-only limit (owner item)
         await (await admin.Http.SendAsync(HttpMethod.Post, $"{Admin}/categories", new { name = "Name", slug = "Not A Slug" })).ExpectValidationAsync("slug");
         await (await admin.Http.SendAsync(HttpMethod.Put, $"{Admin}/categories/{Id(other)}", CategoryBody(other, slug: "UPPER"))).ExpectValidationAsync("slug");
 
@@ -270,7 +270,7 @@ public sealed class CatalogApiTests
         await (await admin.Http.SendAsync(HttpMethod.Post, $"{Admin}/products", NewProduct(category, descriptionMd: new string('d', 20_001)))).ExpectValidationAsync("description_md");
         await (await admin.Http.SendAsync(HttpMethod.Post, $"{Admin}/products", NewProduct(category, coverageMonths: 12))).ExpectValidationAsync("coverage_months"); // a physical product has no coverage
         await (await admin.Http.SendAsync(HttpMethod.Post, $"{Admin}/products", NewProduct(category, kind: "warranty_plan", coverageMonths: 0))).ExpectValidationAsync("coverage_months");
-        await (await admin.Http.SendAsync(HttpMethod.Post, $"{Admin}/products", NewProduct(category, kind: "warranty_plan", coverageMonths: 121))).ExpectValidationAsync("coverage_months");
+        await (await admin.Http.SendAsync(HttpMethod.Post, $"{Admin}/products", NewProduct(category, kind: "warranty_plan", coverageMonths: 121))).ExpectValidationAsync("coverage_months"); // doc-silent: code-only limit (owner item)
         await (await admin.Http.SendAsync(HttpMethod.Post, $"{Admin}/products", NewProduct(category, kind: "warranty_plan", coverageMonths: 12, serialized: true))).ExpectValidationAsync("serialized");
         await (await admin.Http.SendAsync(HttpMethod.Put, $"{Admin}/products/{Id(product)}", ProductBody(product, slug: "UPPER"))).ExpectValidationAsync("slug");
 
@@ -636,7 +636,7 @@ public sealed class CatalogApiTests
         // Wrong type.
         await (await admin.Http.SendAsync(HttpMethod.Post, $"{Admin}/products/{Id(product)}/images", new { contentType = "image/gif" })).ExpectErrorAsync(400, "IMAGE_INVALID");
         await (await admin.Http.SendAsync(HttpMethod.Post, $"{Admin}/products/{Id(product)}/images", new { contentType = "" })).ExpectErrorAsync(400, "IMAGE_INVALID");
-        await (await admin.Http.SendAsync(HttpMethod.Post, $"{Admin}/products/{Id(product)}/images", new { contentType = "image/png", altText = new string('a', 301) })).ExpectValidationAsync("alt_text");
+        await (await admin.Http.SendAsync(HttpMethod.Post, $"{Admin}/products/{Id(product)}/images", new { contentType = "image/png", altText = new string('a', 301) })).ExpectValidationAsync("alt_text"); // doc-silent: code-only limit (owner item)
         await (await admin.Http.SendAsync(HttpMethod.Post, $"{Admin}/products/{Guid.NewGuid()}/images", new { contentType = "image/png" })).ExpectErrorAsync(404, "NOT_FOUND");
         await (await admin.Http.SendAsync(HttpMethod.Post, $"{Admin}/products/{Id(product)}/images", new { skuId = Guid.NewGuid().ToString(), contentType = "image/png" })).ExpectErrorAsync(404, "NOT_FOUND");
 
