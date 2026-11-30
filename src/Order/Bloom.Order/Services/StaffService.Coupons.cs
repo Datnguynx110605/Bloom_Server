@@ -33,7 +33,7 @@ public sealed partial class StaffService(OrderDbContext db, ConcurrentUpdates co
 
         var query = db.Coupons.AsNoTracking();
         if (request.HasActive) query = query.Where(c => c.Active == request.Active);
-        var rows = await query.OrderByDescending(c => c.CreatedAt).ThenByDescending(c => c.Id).Skip(skip).Take(take).ToListAsync(ct);
+        var rows = await query.OrderByDescending(c => c.CreatedAt).ThenByDescending(c => c.Id).Skip(skip).Take(take).Select(CouponRow.Select).ToListAsync(ct);
         var ids = rows.Select(c => c.Id).ToList();
         var items = (await db.CouponScopeItems.AsNoTracking().Where(i => ids.Contains(i.CouponId)).ToListAsync(ct)).ToLookup(i => i.CouponId);
         var response = new ListCouponsResponse();
@@ -119,7 +119,7 @@ public sealed partial class StaffService(OrderDbContext db, ConcurrentUpdates co
     public override async Task<Api.CheckoutSettings> GetCheckoutSettings(GetCheckoutSettingsRequest request, ServerCallContext context)
     {
         Caller.From(context).RequireStaff(Caller.SettingsEditors);
-        return Views.SettingsView(await db.CheckoutSettings.AsNoTracking().SingleAsync(context.CancellationToken));
+        return Views.SettingsView(await db.CheckoutSettings.AsNoTracking().Select(SettingsRow.Select).SingleAsync(context.CancellationToken));
     }
 
     public override async Task<Api.CheckoutSettings> SetExpressFee(SetExpressFeeRequest request, ServerCallContext context)
@@ -136,11 +136,11 @@ public sealed partial class StaffService(OrderDbContext db, ConcurrentUpdates co
         audit.Record(caller.UserId, caller.Role!, "order.set-express-fee", "checkout_settings", "1", new { expressFeeCents = request.ExpressFeeCents });
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
-        return Views.SettingsView(await db.CheckoutSettings.AsNoTracking().SingleAsync(ct));
+        return Views.SettingsView(await db.CheckoutSettings.AsNoTracking().Select(SettingsRow.Select).SingleAsync(ct));
     }
 
     private async Task<Api.Coupon> LoadAsync(Guid id, CancellationToken ct) =>
-        Views.CouponView(await db.Coupons.AsNoTracking().SingleAsync(c => c.Id == id, ct), await db.CouponScopeItems.AsNoTracking().Where(i => i.CouponId == id).ToListAsync(ct));
+        Views.CouponView(await db.Coupons.AsNoTracking().Where(c => c.Id == id).Select(CouponRow.Select).SingleAsync(ct), await db.CouponScopeItems.AsNoTracking().Where(i => i.CouponId == id).ToListAsync(ct));
 
     private static IEnumerable<CouponScopeItem> ScopeRows(Guid couponId, CouponFields f) =>
         f.Items.Select(i => new CouponScopeItem { CouponId = couponId, TargetType = i.TargetType, TargetId = i.TargetId });

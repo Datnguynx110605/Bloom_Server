@@ -24,7 +24,7 @@ public sealed partial class WarehouseService
 
         var returns = db.ReturnRequests.AsNoTracking();
         if (request.HasStatus) returns = returns.Where(r => r.Status == request.Status);
-        var page = await returns.OrderBy(r => r.CreatedAt).ThenBy(r => r.Id).Skip(skip).Take(take).ToListAsync(context.CancellationToken);
+        var page = await returns.OrderBy(r => r.CreatedAt).ThenBy(r => r.Id).Skip(skip).Take(take).Select(ReturnRow.Select).ToListAsync(context.CancellationToken);
         return new ListReturnsResponse { Items = { await Views.ReturnsAsync(db, page, context.CancellationToken) } };
     }
 

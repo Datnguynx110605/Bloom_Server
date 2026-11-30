@@ -12,9 +12,14 @@ using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Category = Bloom.Catalog.V1.Category;
-using CategoryRow = Bloom.Catalog.Data.Category;
 
 namespace Bloom.Catalog.Services;
+
+/// <summary>A category as every response shows it.</summary>
+internal sealed record CategoryItem(Guid Id, Guid? ParentId, string Name, string Slug, int SortOrder, long Version)
+{
+    public static CategoryItem From(Data.Category c) => new(c.Id, c.ParentId, c.Name, c.Slug, c.SortOrder, c.Version);
+}
 
 /// <summary>LLD 08-catalog §3 component <c>Public API</c>; anonymous callers allowed.</summary>
 public sealed class PublicService(CatalogDbContext db, CatalogCache cache, CatalogMetrics metrics, ProductViews views, ImageStore images) : CatalogPublic.CatalogPublicBase
@@ -26,7 +31,8 @@ public sealed class PublicService(CatalogDbContext db, CatalogCache cache, Catal
         var hit = tree is not null;
         if (tree is null)
         {
-            var rows = await db.Categories.AsNoTracking().ToListAsync(context.CancellationToken);
+            var rows = await db.Categories.AsNoTracking()
+                .Select(c => new CategoryItem(c.Id, c.ParentId, c.Name, c.Slug, c.SortOrder, c.Version)).ToListAsync(context.CancellationToken);
             var byParent = rows.Where(c => c.ParentId is not null).ToLookup(c => c.ParentId!.Value);
             tree = new ListCategoriesResponse
             {
@@ -75,17 +81,19 @@ public sealed class PublicService(CatalogDbContext db, CatalogCache cache, Catal
         var ct = context.CancellationToken;
         var (_, size, skip) = Inputs.Paging(request.Page, 0, ReviewPageSize, ReviewPageSize);
         if (!Guid.TryParse(request.ProductId, out var productId)) throw CatalogErrors.NotFoundError("Product");
-        var product = await db.Products.AsNoTracking().SingleOrDefaultAsync(p => p.Id == productId, ct);
-        if (product is null || !Visibility.IsPublic(product)) throw CatalogErrors.NotFoundError("Product");
+        var product = await db.Products.AsNoTracking().Where(p => p.Id == productId)
+            .Select(p => new { p.Kind, p.LaunchStage, p.Status }).SingleOrDefaultAsync(ct);
+        if (product is null || !Visibility.IsPublic(product.Kind, product.LaunchStage, product.Status)) throw CatalogErrors.NotFoundError("Product");
 
         var visible = db.Reviews.AsNoTracking().Where(r => r.ProductId == productId && r.Status == ReviewStatuses.Visible);
         var rows = await visible.OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id)
-            .Skip(skip).Take(size).ToListAsync(ct);
+            .Skip(skip).Take(size).Select(r => new PublicReviewRow(r.Id, r.ProductId, r.Rating, r.Text, r.AuthorDisplay, r.CreatedAt, r.UpdatedAt, r.Version)).ToListAsync(ct);
         var response = new ListReviewsResponse { Total = await visible.CountAsync(ct) };
         response.Reviews.AddRange(rows.Select(CustomerService.ToProto));
         // The caller's own review, whatever its status, so they can edit it (owner item 5); anonymous and staff callers get none.
         if (Caller.TryFrom(context) is { UserType: "customer" } caller
-            && await db.Reviews.AsNoTracking().SingleOrDefaultAsync(r => r.ProductId == productId && r.AccountId == caller.UserId, ct) is { } mine)
+            && await db.Reviews.AsNoTracking().Where(r => r.ProductId == productId && r.AccountId == caller.UserId)
+                .Select(r => new PublicReviewRow(r.Id, r.ProductId, r.Rating, r.Text, r.AuthorDisplay, r.CreatedAt, r.UpdatedAt, r.Version)).SingleOrDefaultAsync(ct) is { } mine)
             response.MyReview = CustomerService.ToProto(mine);
         return response;
     }
@@ -212,7 +220,7 @@ public sealed class PublicService(CatalogDbContext db, CatalogCache cache, Catal
         return result;
     }
 
-    internal static Category ToProto(CategoryRow c) => new()
+    internal static Category ToProto(CategoryItem c) => new()
     {
         Id = c.Id.ToString(),
         ParentId = c.ParentId?.ToString() ?? "",
@@ -222,6 +230,6 @@ public sealed class PublicService(CatalogDbContext db, CatalogCache cache, Catal
         Version = c.Version,
     };
 
-    private static IEnumerable<CategoryRow> InOrder(IEnumerable<CategoryRow> rows) =>
+    private static IEnumerable<CategoryItem> InOrder(IEnumerable<CategoryItem> rows) =>
         rows.OrderBy(c => c.SortOrder).ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.Id);
 }

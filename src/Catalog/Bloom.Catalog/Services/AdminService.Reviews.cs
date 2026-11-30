@@ -10,6 +10,15 @@ using ReviewRow = Bloom.Catalog.Data.Review;
 
 namespace Bloom.Catalog.Services;
 
+/// <summary>Every review column, as moderators see them.</summary>
+internal sealed record AdminReviewRow(
+    Guid Id, Guid ProductId, Guid? AccountId, string AuthorDisplay, short Rating, string? Text, string Status, Guid? HiddenBy, string? HiddenReason,
+    long Version, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt)
+{
+    public static AdminReviewRow From(ReviewRow r) => new(
+        r.Id, r.ProductId, r.AccountId, r.AuthorDisplay, r.Rating, r.Text, r.Status, r.HiddenBy, r.HiddenReason, r.Version, r.CreatedAt, r.UpdatedAt);
+}
+
 /// <summary>Review moderation (08-catalog §6.5): support and admin (plan R7).</summary>
 public sealed partial class AdminService
 {
@@ -28,7 +37,9 @@ public sealed partial class AdminService
         if (productId is not null) query = query.Where(r => r.ProductId == productId);
         if (request.Status != "") query = query.Where(r => r.Status == request.Status);
         var rows = await query.OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id)
-            .Skip(skip).Take(size).ToListAsync(ct);
+            .Skip(skip).Take(size)
+            .Select(r => new AdminReviewRow(r.Id, r.ProductId, r.AccountId, r.AuthorDisplay, r.Rating, r.Text, r.Status, r.HiddenBy, r.HiddenReason, r.Version, r.CreatedAt, r.UpdatedAt))
+            .ToListAsync(ct);
         var response = new AdminListReviewsResponse { Total = await query.CountAsync(ct) };
         response.Items.AddRange(rows.Select(ToAdminProto));
         return response;
@@ -53,7 +64,7 @@ public sealed partial class AdminService
         var review = (await db.Reviews.FromSql($"SELECT * FROM reviews WHERE id = {id} FOR UPDATE").AsNoTracking().ToListAsync(ct)).SingleOrDefault()
             ?? throw CatalogErrors.NotFoundError("Review");
         var status = hide ? ReviewStatuses.Hidden : ReviewStatuses.Visible;
-        if (review.Status == status) return ToAdminProto(review); // nothing to change: no write, no audit (R13)
+        if (review.Status == status) return ToAdminProto(AdminReviewRow.From(review)); // nothing to change: no write, no audit (R13)
 
         var hiddenBy = hide ? caller.UserId : (Guid?)null;
         var hiddenReason = hide ? reason : null;
@@ -67,10 +78,10 @@ public sealed partial class AdminService
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         metrics.Review(hide ? "hide" : "unhide");
-        return ToAdminProto(review);
+        return ToAdminProto(AdminReviewRow.From(review));
     }
 
-    private static AdminReview ToAdminProto(ReviewRow r) => new()
+    private static AdminReview ToAdminProto(AdminReviewRow r) => new()
     {
         Id = r.Id.ToString(), ProductId = r.ProductId.ToString(), Rating = r.Rating, Text = r.Text ?? "", AuthorDisplay = r.AuthorDisplay,
         CreatedAt = Timestamp.FromDateTimeOffset(r.CreatedAt), UpdatedAt = Timestamp.FromDateTimeOffset(r.UpdatedAt), Version = r.Version,

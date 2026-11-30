@@ -17,6 +17,13 @@ using ReviewRow = Bloom.Catalog.Data.Review;
 
 namespace Bloom.Catalog.Services;
 
+/// <summary>A review as customers and the public see it (no account, status or moderation columns).</summary>
+internal sealed record PublicReviewRow(
+    Guid Id, Guid ProductId, short Rating, string? Text, string AuthorDisplay, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, long Version)
+{
+    public static PublicReviewRow From(ReviewRow r) => new(r.Id, r.ProductId, r.Rating, r.Text, r.AuthorDisplay, r.CreatedAt, r.UpdatedAt, r.Version);
+}
+
 /// <summary>LLD 08-catalog §3 component <c>Customer API</c> (§6.5): a customer's own review. Customer actions aren't audited (plan R13).</summary>
 public sealed class CustomerService(
     CatalogDbContext db, CacheInvalidation invalidation, ConcurrentUpdates concurrent, CatalogMetrics metrics) : CatalogCustomer.CatalogCustomerBase
@@ -39,7 +46,7 @@ public sealed class CustomerService(
             : await CreateAsync(caller, productId, request.Rating, text, ct);
         await tx.CommitAsync(ct);
         if (action is not null) metrics.Review(action);
-        return ToProto(review);
+        return ToProto(PublicReviewRow.From(review));
     }
 
     public override async Task<Empty> DeleteMyReview(DeleteMyReviewRequest request, ServerCallContext context)
@@ -109,7 +116,7 @@ public sealed class CustomerService(
         invalidation.Listings();
     }
 
-    internal static Review ToProto(ReviewRow r) => new()
+    internal static Review ToProto(PublicReviewRow r) => new()
     {
         Id = r.Id.ToString(), ProductId = r.ProductId.ToString(), Rating = r.Rating, Text = r.Text ?? "", AuthorDisplay = r.AuthorDisplay,
         CreatedAt = Timestamp.FromDateTimeOffset(r.CreatedAt), UpdatedAt = Timestamp.FromDateTimeOffset(r.UpdatedAt), Version = r.Version,

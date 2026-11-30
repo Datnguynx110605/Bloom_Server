@@ -60,7 +60,7 @@ public sealed partial class AdminService(
         try { await db.SaveChangesAsync(ct); }
         catch (DbUpdateException e) when (Db.IsUniqueViolation(e, SlugIndex)) { throw SlugTaken(); }
         await tx.CommitAsync(ct);
-        return PublicService.ToProto(row);
+        return PublicService.ToProto(CategoryItem.From(row));
     }
 
     public override async Task<Category> UpdateCategory(UpdateCategoryRequest request, ServerCallContext context)
@@ -80,7 +80,7 @@ public sealed partial class AdminService(
         diff.Add("slug", row.Slug, slug);
         diff.Add("sortOrder", row.SortOrder, request.SortOrder);
         diff.Add("parentId", row.ParentId, parentId);
-        if (diff.IsEmpty) return PublicService.ToProto(row); // nothing to change: no write, no audit (R13)
+        if (diff.IsEmpty) return PublicService.ToProto(CategoryItem.From(row)); // nothing to change: no write, no audit (R13)
 
         long version;
         try
@@ -106,7 +106,7 @@ public sealed partial class AdminService(
         row.SortOrder = request.SortOrder;
         row.ParentId = parentId;
         row.Version = version;
-        return PublicService.ToProto(row);
+        return PublicService.ToProto(CategoryItem.From(row));
     }
 
     /// <summary>

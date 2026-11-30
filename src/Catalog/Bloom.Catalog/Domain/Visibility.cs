@@ -13,15 +13,18 @@ public static class Visibility
         "p.kind = 'physical' AND (p.launch_stage IN ('announced', 'preorder_open') " +
         "OR (COALESCE(p.launch_stage, 'released') = 'released' AND p.status = 'active'))";
 
-    public static bool IsPublic(Product p) =>
-        p.Kind == ProductKinds.Physical
-        && (p.LaunchStage is LaunchStages.Announced or LaunchStages.PreorderOpen
-            || ((p.LaunchStage ?? LaunchStages.Released) == LaunchStages.Released && p.Status == ProductStatuses.Active));
+    public static bool IsPublic(Product p) => IsPublic(p.Kind, p.LaunchStage, p.Status);
+
+    /// <summary>The same rule over the three columns it reads, for projected reads.</summary>
+    public static bool IsPublic(string kind, string? launchStage, string status) =>
+        kind == ProductKinds.Physical
+        && (launchStage is LaunchStages.Announced or LaunchStages.PreorderOpen
+            || ((launchStage ?? LaunchStages.Released) == LaunchStages.Released && status == ProductStatuses.Active));
 
     /// <summary>A warranty plan listed on an eligible device's page: the plan and its SKU are active.</summary>
-    public static bool IsShownPlan(Product plan, Sku sku) => plan.Status == ProductStatuses.Active && sku.Active;
+    public static bool IsShownPlan(string planStatus, bool skuActive) => planStatus == ProductStatuses.Active && skuActive;
 
     /// <summary>What GetPricing reports as <c>buyable</c>.</summary>
-    public static bool IsBuyable(Product p, Sku s) =>
-        s.Active && p.Status == ProductStatuses.Active && (p.LaunchStage ?? LaunchStages.Released) == LaunchStages.Released;
+    public static bool IsBuyable(string productStatus, string? launchStage, bool skuActive) =>
+        skuActive && productStatus == ProductStatuses.Active && (launchStage ?? LaunchStages.Released) == LaunchStages.Released;
 }

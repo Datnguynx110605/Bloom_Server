@@ -30,7 +30,7 @@ public sealed partial class WarehouseService(
 
         var tasks = db.PackTasks.AsNoTracking().Where(p => !p.CancelledBeforeArrival);
         if (request.HasStatus) tasks = tasks.Where(p => p.Status == request.Status);
-        var page = await tasks.OrderBy(p => p.CreatedAt).ThenBy(p => p.Id).Skip(skip).Take(take).ToListAsync(context.CancellationToken);
+        var page = await tasks.OrderBy(p => p.CreatedAt).ThenBy(p => p.Id).Skip(skip).Take(take).Select(PackTaskRow.Select).ToListAsync(context.CancellationToken);
         return new ListPackTasksResponse { Items = { await Views.PackTasksAsync(db, page, context.CancellationToken) } };
     }
 

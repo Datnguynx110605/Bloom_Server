@@ -51,7 +51,7 @@ public sealed partial class AdminService
         var caller = Caller.From(context).RequireStaff(Caller.CatalogRoles);
         var ct = context.CancellationToken;
         var image = await FindImageAsync(request.Id, ct);
-        if (image.Status == ImageStatuses.Ready) return ImageToProto(image);
+        if (image.Status == ImageStatuses.Ready) return ImageToProto(ImageRow.From(image));
 
         // Storage can't cap a presigned PUT, so the 5 MB limit is checked here (spec §7): too big or missing → object gone, row stays pending.
         if (await imageStore.SizeAsync(image.StorageKey) is not { } size || size > MaxImageBytes)
@@ -64,13 +64,13 @@ public sealed partial class AdminService
         await LockProductAsync(image.ProductId, ct); // product → image, as everywhere
         var confirmed = await db.ProductImages.Where(i => i.Id == image.Id && i.Status == ImageStatuses.Pending)
             .ExecuteUpdateAsync(s => s.SetProperty(i => i.Status, ImageStatuses.Ready), ct);
-        if (confirmed == 0) return ImageToProto(await FindImageAsync(request.Id, ct)); // a parallel confirm won: nothing to write
+        if (confirmed == 0) return ImageToProto(ImageRow.From(await FindImageAsync(request.Id, ct))); // a parallel confirm won: nothing to write
         audit.Record(caller, "catalog.image-confirmed", "image", image.Id);
         await InvalidateProductAsync(image.ProductId, isPlan: false, ct);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         image.Status = ImageStatuses.Ready;
-        return ImageToProto(image);
+        return ImageToProto(ImageRow.From(image));
     }
 
     public override async Task<AdminProduct> ReorderImages(ReorderImagesRequest request, ServerCallContext context)
@@ -123,7 +123,7 @@ public sealed partial class AdminService
         Guid.TryParse(rawId, out var id) ? await db.ProductImages.AsNoTracking().SingleOrDefaultAsync(i => i.Id == id, ct) ?? throw CatalogErrors.NotFoundError("Image")
             : throw CatalogErrors.NotFoundError("Image");
 
-    private Image ImageToProto(ProductImage i) => new()
+    private Image ImageToProto(ImageRow i) => new()
     {
         Id = i.Id.ToString(), Url = imageStore.PublicUrl(i.StorageKey), AltText = i.AltText ?? "", SkuId = i.SkuId?.ToString() ?? "",
         Position = i.Position, Status = i.Status,

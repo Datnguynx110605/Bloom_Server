@@ -1,14 +1,27 @@
 using System.Data;
+using System.Linq.Expressions;
 using Bloom.Launch.Data;
 using Google.Protobuf.WellKnownTypes;
 using Microsoft.EntityFrameworkCore;
 
 namespace Bloom.Launch.Domain;
 
+/// <summary>A launch as staff see it, without products and SKUs: every column.</summary>
+internal sealed record AdminLaunchRow(
+    Guid Id, string Name, string Stage, DateTimeOffset LaunchTime, DateTimeOffset ReleaseDate, int AdmissionRate, DateTimeOffset? WaitingRoomClosedAt, long Version,
+    DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt)
+{
+    public static readonly Expression<Func<LaunchRow, AdminLaunchRow>> Select = l => new(
+        l.Id, l.Name, l.Stage, l.LaunchTime, l.ReleaseDate, l.AdmissionRate, l.WaitingRoomClosedAt, l.Version, l.CreatedAt, l.UpdatedAt);
+
+    public static AdminLaunchRow From(LaunchRow l) => new(
+        l.Id, l.Name, l.Stage, l.LaunchTime, l.ReleaseDate, l.AdmissionRate, l.WaitingRoomClosedAt, l.Version, l.CreatedAt, l.UpdatedAt);
+}
+
 public static class Views
 {
     /// <summary>The admin view without products and SKUs (the list).</summary>
-    public static AdminLaunch Admin(LaunchRow row) => new()
+    internal static AdminLaunch Admin(AdminLaunchRow row) => new()
     {
         Id = row.Id.ToString("D"),
         Name = row.Name,
@@ -28,7 +41,7 @@ public static class Views
     {
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         await db.Database.ExecuteSqlAsync($"SET TRANSACTION READ ONLY", ct);
-        if (await db.Launches.AsNoTracking().SingleOrDefaultAsync(l => l.Id == id, ct) is not { } row) return null;
+        if (await db.Launches.AsNoTracking().Where(l => l.Id == id).Select(AdminLaunchRow.Select).SingleOrDefaultAsync(ct) is not { } row) return null;
         var view = Admin(row);
         view.Products.AddRange(await db.LaunchProducts.AsNoTracking().Where(p => p.LaunchId == id).OrderBy(p => p.ProductId)
             .Select(p => new LaunchProduct { ProductId = p.ProductId.ToString("D"), PurchaseLimit = p.PurchaseLimit }).ToListAsync(ct));

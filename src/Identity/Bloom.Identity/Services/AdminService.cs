@@ -18,6 +18,10 @@ using Account = Bloom.Identity.Data.Account;
 
 namespace Bloom.Identity.Services;
 
+internal sealed record StaffRow(Guid Id, string EmailNormalized, string? Name, string? Role, string Status, bool MfaEnrolled, DateTimeOffset CreatedAt, DateTimeOffset? LastSignInAt);
+
+internal sealed record AuditRow(Guid Id, DateTimeOffset OccurredAt, Guid ActorId, string ActorRole, string Service, string Action, string TargetType, string TargetId, string Details);
+
 /// <summary>LLD 06-identity §3 component <c>Admin</c>; every method needs an admin (staff, role admin).</summary>
 public sealed class AdminService(
     IdentityDbContext db, AuditWriter audit, OutboxWriter outbox, SessionService sessions, IdentityOptions options,
@@ -45,7 +49,7 @@ public sealed class AdminService(
     {
         TrustedCaller.From(context).RequireAdmin();
         var staff = await db.Accounts.AsNoTracking().Where(a => a.Type == AccountTypes.Staff).OrderBy(a => a.CreatedAt).ThenBy(a => a.Id)
-            .ToListAsync(context.CancellationToken);
+            .Select(a => new StaffRow(a.Id, a.EmailNormalized, a.Name, a.Role, a.Status, a.TotpSecretEnc != null, a.CreatedAt, a.LastSignInAt)).ToListAsync(context.CancellationToken);
         return new ListStaffResponse
         {
             Staff =
@@ -57,7 +61,7 @@ public sealed class AdminService(
                     Name = a.Name ?? "",
                     Role = a.Role ?? "",
                     Status = a.Status,
-                    MfaEnrolled = a.TotpSecretEnc is not null,
+                    MfaEnrolled = a.MfaEnrolled,
                     CreatedAt = Timestamp.FromDateTimeOffset(a.CreatedAt),
                     LastSignInAt = a.LastSignInAt is { } last ? Timestamp.FromDateTimeOffset(last) : null,
                 }),
@@ -156,7 +160,8 @@ public sealed class AdminService(
             rows = rows.Where(a => a.OccurredAt < at || (a.OccurredAt == at && a.Id.CompareTo(id) < 0));
         }
 
-        var page = await rows.OrderByDescending(a => a.OccurredAt).ThenByDescending(a => a.Id).Take(size + 1).ToListAsync(context.CancellationToken);
+        var page = await rows.OrderByDescending(a => a.OccurredAt).ThenByDescending(a => a.Id).Take(size + 1)
+            .Select(a => new AuditRow(a.Id, a.OccurredAt, a.ActorId, a.ActorRole, a.Service, a.Action, a.TargetType, a.TargetId, a.Details)).ToListAsync(context.CancellationToken);
         var response = new QueryAuditLogResponse
         {
             Entries =
@@ -179,7 +184,7 @@ public sealed class AdminService(
         return response;
     }
 
-    private static string WritePageToken(AuditEntry last) =>
+    private static string WritePageToken(AuditRow last) =>
         Base64Url.EncodeToString(Encoding.UTF8.GetBytes($"{last.OccurredAt.UtcTicks}|{last.Id}"));
 
     private static (DateTimeOffset At, Guid Id) ReadPageToken(string token)

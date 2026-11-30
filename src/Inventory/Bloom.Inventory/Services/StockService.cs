@@ -40,7 +40,7 @@ public sealed class StockService(InventoryDbContext db, StockLocks locks, Ledger
         var ids = request.SkuIds.Select(s => (Text: s, Id: Inputs.Id(s, "sku_ids"))).DistinctBy(x => x.Id).ToList();
         var guids = ids.Select(x => x.Id).ToList();
         var available = await db.StockItems.AsNoTracking().Where(i => guids.Contains(i.SkuId))
-            .ToDictionaryAsync(i => i.SkuId, i => i.OnHand - i.Reserved, context.CancellationToken);
+            .Select(i => new { i.SkuId, i.OnHand, i.Reserved }).ToDictionaryAsync(i => i.SkuId, i => i.OnHand - i.Reserved, context.CancellationToken);
         var response = new GetAvailabilityResponse();
         response.Items.AddRange(ids.Select(x => new SkuAvailability { SkuId = x.Text, Available = available.GetValueOrDefault(x.Id) }));
         return response;

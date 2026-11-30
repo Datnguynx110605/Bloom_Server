@@ -12,6 +12,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Bloom.Notification.Services;
 
+internal sealed record NotificationItemRow(Guid Id, string Type, string Title, string Body, string Link, bool Read, DateTimeOffset CreatedAt);
+
 /// <summary>09-notification §5.1 customer API (spec §6). Every call is the caller's own account only (N8: role check first, then N9 validation).</summary>
 public sealed class CustomerService(NotificationDbContext db, Tickets tickets) : Notifications.NotificationsBase
 {
@@ -24,16 +26,18 @@ public sealed class CustomerService(NotificationDbContext db, Tickets tickets) :
         (DateTimeOffset CreatedAt, Guid Id)? after = request.PageToken == "" ? null : ParseToken(request.PageToken);
         var ct = context.CancellationToken;
 
-        // Keyset on (created_at, id): uuid compares bytewise in PostgreSQL, so raw SQL rather than Guid.CompareTo.
+        // Keyset on (created_at, id): uuid compares bytewise in PostgreSQL, so the filter is raw SQL rather than Guid.CompareTo.
+        // The order and limit stay in LINQ so they sit on the outer query, after which the projection is last.
         var rows = await (after is { } a
-            ? db.Notifications.FromSql($"SELECT * FROM notifications WHERE account_id = {accountId} AND (created_at, id) < ({a.CreatedAt}, {a.Id}) ORDER BY created_at DESC, id DESC LIMIT {PageSize + 1}")
-            : db.Notifications.FromSql($"SELECT * FROM notifications WHERE account_id = {accountId} ORDER BY created_at DESC, id DESC LIMIT {PageSize + 1}"))
-            .AsNoTracking().ToListAsync(ct);
+            ? db.Notifications.FromSql($"SELECT * FROM notifications WHERE account_id = {accountId} AND (created_at, id) < ({a.CreatedAt}, {a.Id})")
+            : db.Notifications.FromSql($"SELECT * FROM notifications WHERE account_id = {accountId}"))
+            .AsNoTracking().OrderByDescending(n => n.CreatedAt).ThenByDescending(n => n.Id).Take(PageSize + 1)
+            .Select(n => new NotificationItemRow(n.Id, n.Type, n.Title, n.Body, n.Link, n.ReadAt != null, n.CreatedAt)).ToListAsync(ct);
 
         var response = new ListNotificationsResponse();
         response.Notifications.AddRange(rows.Take(PageSize).Select(n => new NotificationItem
         {
-            Id = n.Id.ToString("D"), Type = n.Type, Title = n.Title, Body = n.Body, Link = n.Link, Read = n.ReadAt is not null, CreatedAt = Timestamp.FromDateTimeOffset(n.CreatedAt),
+            Id = n.Id.ToString("D"), Type = n.Type, Title = n.Title, Body = n.Body, Link = n.Link, Read = n.Read, CreatedAt = Timestamp.FromDateTimeOffset(n.CreatedAt),
         }));
         if (rows.Count > PageSize) response.NextPageToken = Token(rows[PageSize - 1]);
         return response;
@@ -69,7 +73,7 @@ public sealed class CustomerService(NotificationDbContext db, Tickets tickets) :
     public override async Task<GetWsTicketResponse> GetWsTicket(GetWsTicketRequest request, ServerCallContext context) =>
         new() { Ticket = await tickets.IssueAsync(Caller.From(context).RequireCustomer().UserId) };
 
-    private static string Token(NotificationRow last)
+    private static string Token(NotificationItemRow last)
     {
         var bytes = new byte[TokenBytes];
         BinaryPrimitives.WriteInt64BigEndian(bytes, (last.CreatedAt - DateTimeOffset.UnixEpoch).Ticks / 10);
