@@ -56,12 +56,19 @@ public sealed class Webhooks(StripeFake stripe, IHttpClientFactory http, IConfig
     {
         var body = JsonSerializer.Serialize(new
         {
-            id = $"evt_test_{s.Id}", @object = "event", type = "checkout.session.completed", created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            id = $"evt_test_{s.Id}",
+            @object = "event",
+            type = "checkout.session.completed",
+            created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
             data = new
             {
                 @object = new
                 {
-                    id = s.Id, @object = "checkout.session", status = s.Status, payment_status = s.PaymentStatus, payment_intent = s.PaymentIntentId,
+                    id = s.Id,
+                    @object = "checkout.session",
+                    status = s.Status,
+                    payment_status = s.PaymentStatus,
+                    payment_intent = s.PaymentIntentId,
                     metadata = new { order_id = s.OrderId, payment_id = s.PaymentId },
                 },
             },

@@ -77,6 +77,11 @@ public sealed class ShippoFake
 
     private static object Transaction(Label l) => new
     {
-        object_id = l.TransactionId, status = "SUCCESS", tracking_number = l.TrackingNumber, label_url = l.LabelUrl, metadata = l.Metadata, object_created = l.Created,
+        object_id = l.TransactionId,
+        status = "SUCCESS",
+        tracking_number = l.TrackingNumber,
+        label_url = l.LabelUrl,
+        metadata = l.Metadata,
+        object_created = l.Created,
     };
 }
