@@ -1,10 +1,12 @@
 using System.Buffers.Binary;
 using System.Buffers.Text;
+using Bloom.Notification.Caching;
 using Bloom.Notification.Context;
 using Bloom.Notification.Data;
 using Bloom.Notification.Errors;
 using Bloom.Notification.Protos;
 using Bloom.Notification.Sockets;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Persistence;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
@@ -15,7 +17,7 @@ namespace Bloom.Notification.Services;
 internal sealed record NotificationItemRow(Guid Id, string Type, string Title, string Body, string Link, bool Read, DateTimeOffset CreatedAt);
 
 /// <summary>09-notification §5.1 customer API (spec §6). Every call is the caller's own account only (N8: role check first, then N9 validation).</summary>
-public sealed class CustomerService(NotificationDbContext db, Tickets tickets) : Notifications.NotificationsBase
+public sealed class CustomerService(NotificationDbContext db, Tickets tickets, ReadCache reads) : Notifications.NotificationsBase
 {
     private const int PageSize = 20;
     private const int TokenBytes = 24; // int64 µs since the epoch ‖ 16 id bytes
@@ -26,27 +28,33 @@ public sealed class CustomerService(NotificationDbContext db, Tickets tickets) :
         (DateTimeOffset CreatedAt, Guid Id)? after = request.PageToken == "" ? null : ParseToken(request.PageToken);
         var ct = context.CancellationToken;
 
-        // Keyset on (created_at, id): uuid compares bytewise in PostgreSQL, so the filter is raw SQL rather than Guid.CompareTo.
-        // The order and limit stay in LINQ so they sit on the outer query, after which the projection is last.
-        var rows = await (after is { } a
-            ? db.Notifications.FromSql($"SELECT * FROM notifications WHERE account_id = {accountId} AND (created_at, id) < ({a.CreatedAt}, {a.Id})")
-            : db.Notifications.FromSql($"SELECT * FROM notifications WHERE account_id = {accountId}"))
-            .AsNoTracking().OrderByDescending(n => n.CreatedAt).ThenByDescending(n => n.Id).Take(PageSize + 1)
-            .Select(n => new NotificationItemRow(n.Id, n.Type, n.Title, n.Body, n.Link, n.ReadAt != null, n.CreatedAt)).ToListAsync(ct);
+        return await reads.GetOrLoadFieldAsync("list_notifications", CacheKeys.Notifications(accountId), ReadCache.Field(request), ListNotificationsResponse.Parser, ReadCache.PerUser, Load);
 
-        var response = new ListNotificationsResponse();
-        response.Notifications.AddRange(rows.Take(PageSize).Select(n => new NotificationItem
+        async Task<ListNotificationsResponse> Load()
         {
-            Id = n.Id.ToString("D"), Type = n.Type, Title = n.Title, Body = n.Body, Link = n.Link, Read = n.Read, CreatedAt = Timestamp.FromDateTimeOffset(n.CreatedAt),
-        }));
-        if (rows.Count > PageSize) response.NextPageToken = Token(rows[PageSize - 1]);
-        return response;
+            // Keyset on (created_at, id): uuid compares bytewise in PostgreSQL, so the filter is raw SQL rather than Guid.CompareTo.
+            // The order and limit stay in LINQ so they sit on the outer query, after which the projection is last.
+            var rows = await (after is { } a
+                ? db.Notifications.FromSql($"SELECT * FROM notifications WHERE account_id = {accountId} AND (created_at, id) < ({a.CreatedAt}, {a.Id})")
+                : db.Notifications.FromSql($"SELECT * FROM notifications WHERE account_id = {accountId}"))
+                .AsNoTracking().OrderByDescending(n => n.CreatedAt).ThenByDescending(n => n.Id).Take(PageSize + 1)
+                .Select(n => new NotificationItemRow(n.Id, n.Type, n.Title, n.Body, n.Link, n.ReadAt != null, n.CreatedAt)).ToListAsync(ct);
+
+            var response = new ListNotificationsResponse();
+            response.Notifications.AddRange(rows.Take(PageSize).Select(n => new NotificationItem
+            {
+                Id = n.Id.ToString("D"), Type = n.Type, Title = n.Title, Body = n.Body, Link = n.Link, Read = n.Read, CreatedAt = Timestamp.FromDateTimeOffset(n.CreatedAt),
+            }));
+            if (rows.Count > PageSize) response.NextPageToken = Token(rows[PageSize - 1]);
+            return response;
+        }
     }
 
     public override async Task<GetUnreadCountResponse> GetUnreadCount(GetUnreadCountRequest request, ServerCallContext context)
     {
         var accountId = Caller.From(context).RequireCustomer().UserId;
-        return new GetUnreadCountResponse { Count = await db.Notifications.CountAsync(n => n.AccountId == accountId && n.ReadAt == null, context.CancellationToken) };
+        return await reads.GetOrLoadAsync("get_unread_count", CacheKeys.Unread(accountId), GetUnreadCountResponse.Parser, ReadCache.PerUser,
+            async () => new GetUnreadCountResponse { Count = await db.Notifications.CountAsync(n => n.AccountId == accountId && n.ReadAt == null, context.CancellationToken) });
     }
 
     public override async Task<Empty> MarkRead(MarkReadRequest request, ServerCallContext context)
@@ -58,6 +66,7 @@ public sealed class CustomerService(NotificationDbContext db, Tickets tickets) :
         var now = await db.Database.NowAsync(context.CancellationToken);
         await db.Notifications.Where(n => n.AccountId == accountId && ids.Contains(n.Id) && n.ReadAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(n => n.ReadAt, now), context.CancellationToken);
+        reads.Delete(CacheKeys.Notifications(accountId), CacheKeys.Unread(accountId));
         return new Empty();
     }
 
@@ -67,6 +76,7 @@ public sealed class CustomerService(NotificationDbContext db, Tickets tickets) :
         var now = await db.Database.NowAsync(context.CancellationToken);
         await db.Notifications.Where(n => n.AccountId == accountId && n.ReadAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(n => n.ReadAt, now), context.CancellationToken);
+        reads.Delete(CacheKeys.Notifications(accountId), CacheKeys.Unread(accountId));
         return new Empty();
     }
 

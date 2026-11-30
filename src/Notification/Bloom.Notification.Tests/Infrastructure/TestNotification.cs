@@ -11,6 +11,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
+using StackExchange.Redis;
 
 namespace Bloom.Notification.Tests;
 
@@ -51,6 +52,9 @@ public sealed class TestNotification : IAsyncDisposable
     public required TestServer Server { get; init; }
 
     public IServiceProvider Services => _app.Services;
+
+    /// <summary>The app's own Redis connection: cache deletes are fire-and-forget on it, so a read on it afterwards is ordered after them.</summary>
+    public IDatabase Redis => Services.GetRequiredService<IConnectionMultiplexer>().GetDatabase();
 
     public static async Task<TestNotification> StartAsync(Containers containers, Action<TestNotificationOptions>? configure = null)
     {
