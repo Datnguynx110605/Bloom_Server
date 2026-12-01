@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | **Status** | Approved (2026-11-14) |
-| **Last updated** | 2026-11-14 |
+| **Last updated** | 2026-12-01 |
 | **Product rules** | [03-inventory](../product-design/03-inventory.md) (INV-R01 … R20), BI-02, BI-06, BI-07, LCH-R19, R20 |
 | **HLD** | [high-level-design.md §5, §8.5](../high-level-design/high-level-design.md), HLD-ADR-009, HLD-ADR-013 |
 | **Decision records** | [LLD-ADR-014](adr/LLD-ADR-014-release-tombstone.md) |
@@ -130,6 +130,16 @@ Index: `(sku_id, status)`.
 | `released_at` | `timestamptz` | not null |
 
 A tombstone for every order that had an order-level release command (§6.5, LLD-ADR-014). Purged after 30 days.
+
+### 4.6 Redis (inventory's own instance, read cache)
+
+A cache only: Postgres stays the source of truth, and Redis down means a Postgres read. `Inventory:Redis` is required in API and worker mode, because consumers delete keys. Shared rules ([00-reliability §7.8](00-reliability.md#78-read-cache-hld-adr-023), [HLD-ADR-023](../high-level-design/adr/HLD-ADR-023-cache-aside-read-caches.md)).
+
+| Key | Content | TTL | Deleted by |
+|---|---|---|---|
+| `serial:{serial}` | `GetSerial` view; `{serial}` is the normalized serial | 10 min | Every writer of an existing `serial_units` row, after its transaction commits: serial adjustments (damaged or lost, and a lost unit found), packing (assign, unassign, replace), shipment shipped, lost in transit, returned to sender, customer return, reservation release |
+
+An unknown serial (`NOT_FOUND`) is never cached. A goods receipt and a new-serial adjustment only create a row no cached read could have seen, so they delete nothing. `ListStockLevels`, `GetLedger`, `GetAvailability`, `ReserveStock` and `HoldAllocation` stay on Postgres.
 
 ## 5. Interfaces
 
@@ -323,6 +333,7 @@ Every adjustment requires a note, writes `stock_adjustments` + ledger `adjusted`
 | `stuck_reservations` | — | `reserved` > 30 min |
 | `adjustments_total` | `reason_code` | Shrinkage |
 | `ledger_entries_total` | `entry_type` | Activity |
+| `inventory_read_seconds` | `endpoint` = `get_serial`, `cache` = `hit` \| `miss` | Read cache effect (HLD-ADR-023) |
 
 **Alerts:** `stuck_reservations > 0` (stuck checkout saga in `order`); any DLQ message on a shipment consumer (IR-04 violation attempt); reserve p95 above budget.
 

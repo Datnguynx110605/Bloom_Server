@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | **Status** | Approved (2026-11-12) |
-| **Last updated** | 2026-11-12 |
+| **Last updated** | 2026-12-01 |
 | **Product rules** | [06-orders-fulfillment](../product-design/06-orders-fulfillment.md) ORD-R08 … R17, [07-returns-refunds](../product-design/07-returns-refunds.md) RET-R01 … R15, WAR-R01 … R06, BI-05, BI-07 |
 | **HLD** | [high-level-design.md §5, §8.4](../high-level-design/high-level-design.md), HLD-ADR-005, HLD-ADR-018 |
 | **Depends on** | [00-reliability.md](00-reliability.md), [02-inventory.md](02-inventory.md), [03-order.md](03-order.md), [04-payment.md](04-payment.md) |
@@ -136,6 +136,27 @@ Every shipment takes its address from the order's `kind = order` pack task.
 | `starts_at`, `ends_at` | set at delivery |
 
 `GetCoverage` returns `expired` when `status = active` and `ends_at ≤ now`. Nothing stored changes.
+
+### 4.5 Redis (fulfillment's own instance, read cache)
+
+A cache only: Postgres stays the source of truth, and Redis down means a Postgres read. `Fulfillment:Redis` is required in API and worker mode, because consumers, the label worker, the webhook and the sweeps delete keys. Shared rules ([00-reliability §7.8](00-reliability.md#78-read-cache-hld-adr-023), [HLD-ADR-023](../high-level-design/adr/HLD-ADR-023-cache-aside-read-caches.md)). Every hash field below is the canonical request: `{skip}:{take}` for `ListMyReturns`, `{status}:{skip}:{take}` for the staff lists (empty status for none).
+
+| Key | Content | TTL | Deleted by |
+|---|---|---|---|
+| `returns:{accountId}` | hash: `ListMyReturns` page | 60 s from the hash's creation | A return writer of that account (below) |
+| `returns` | hash: `ListReturns` (staff) page | 10 min from the hash's creation | A return writer of any account (below) |
+| `pack-tasks` | hash: `ListPackTasks` page | 10 min from the hash's creation | A pack-task writer (below) |
+| `delivery-failures` | hash: `ListDeliveryFailures` page | 10 min from the hash's creation | A delivery-failure writer (below) |
+| `coverage:{serial}:customer` | `GetCoverage`, customer view, with the coverage's owning `account_id` (from `order_accounts`, written once) so the ownership check on a hit needs no Postgres call; a hit for another account is the same `NOT_FOUND` as a miss | 60 s, capped (below) | A coverage writer (below) |
+| `coverage:{serial}:staff` | `GetCoverage`, staff view | 10 min, capped (below) | A coverage writer (below) |
+
+**Writers** (every delete runs after the writer's transaction commits):
+- **Returns** (`returns:{accountId}` and `returns`): `RequestReturn`, `ReceiveReturn`, `RecordInspection`, `DecideReturn`, the label worker (`label_url`), the Shippo webhook (a return in transit), the return expiry sweep, the account-deleted consumer (closes open returns).
+- **Pack tasks:** the ready-to-fulfill consumer, `StartPacking`, `ScanSerial`, `UnassignSerial`, `ReplaceSerial`, `CompletePacking`, handover, `CancelPackTask`, reship.
+- **Delivery failures:** the failures domain (possibly lost, confirmed returned to sender, dismissed; fed by the Shippo webhook and the possibly-lost sweep), `DismissPossiblyLost`, `ConfirmLost`, the refund engine's `ResolveFailureAsync`, reship.
+- **Coverage** (both views of each serial): `CompletePacking` (coverages are created and moved to the scanned serials), `CancelPackTask` (support cancel), shipment delivered (Shippo webhook), the refund engine (`ResolveFailureAsync`, `CancelCoverageAsync`).
+
+**Coverage TTL.** The cached response is computed with the database's `now()` at fill. An `active` entry's TTL is capped at `ends_at − now`, so it expires before it would turn `expired`: a hit never reads a clock. `NOT_FOUND` is never cached.
 
 ## 5. Interfaces
 
@@ -347,6 +368,7 @@ If the refund amount is 0 (for example the order is already fully refunded): no 
 | `returns_by_status` | `status` | Returns pipeline |
 | `refund_amount_cents_total` | `reason` = `return` \| `delivery_failure` | Money out |
 | `tracking_webhooks_total` | `result` | Webhook health |
+| `fulfillment_read_seconds` | `endpoint` = `list_my_returns` \| `list_returns` \| `list_pack_tasks` \| `list_delivery_failures` \| `get_coverage`, `cache` = `hit` \| `miss` | Read cache effect (HLD-ADR-023) |
 
 **Alerts:** label failures after retries; `possibly_lost_open > 0`; refund saga stuck > 30 min; duplicate labels found by the daily check.
 

@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | **Status** | Approved (2026-11-12) |
-| **Last updated** | 2026-10-31 |
+| **Last updated** | 2026-12-01 |
 | **Product rules** | [11-notifications](../product-design/11-notifications.md) NTF-R01 … R06, INV-R11, ACC-R06 |
 | **HLD** | [high-level-design.md §5, §7.2](../high-level-design/high-level-design.md), HLD-ADR-018 |
 | **Depends on** | [00-reliability.md](00-reliability.md), [06-identity.md](06-identity.md) (encrypted codes, revocation events) |
@@ -88,6 +88,15 @@ Indexes: `(account_id, created_at DESC)`; `(account_id) WHERE read_at IS NULL`.
 | `ws:ticket:{ticket}` | `accountId` for a one-time WebSocket ticket | 30 s |
 | SignalR backplane channels | Cross-pod delivery to user groups | — |
 | `notification:disconnect` | Cross-pod disconnect command | — |
+
+**Read cache** (API and worker; [00-reliability §7.8](00-reliability.md#78-read-cache-hld-adr-023), [HLD-ADR-023](../high-level-design/adr/HLD-ADR-023-cache-aside-read-caches.md)):
+
+| Key | Content | TTL | Deleted by |
+|---|---|---|---|
+| `notifications:{accountId}` | hash, field = SHA-256 of the `ListNotifications` request (page token): one page | 60 s from the hash's creation | Notification insert (event consumer, after its commit; a duplicate inserts nothing and deletes nothing), `MarkRead`, `MarkAllRead` (right after the update: no transaction), account deleted |
+| `unread:{accountId}` | `GetUnreadCount` | 60 s | Same as `notifications:{accountId}` |
+
+The 90-day purge deletes no keys; an aged-out notification can show for up to 60 s.
 
 ## 5. Interfaces
 
@@ -248,6 +257,7 @@ Daily: delete `notifications` older than 90 days (NR-07); delete `email_jobs` th
 | `email_jobs_by_status` | `status` | Sender health |
 | `email_send_seconds` | — | Provider latency |
 | `event_to_email_seconds` | `type` | End-to-end delay, measured from consume time (`email_jobs.created_at`), not from the event's publish time |
+| `notification_read_seconds` | `endpoint` = `list_notifications` \| `get_unread_count`, `cache` = `hit` \| `miss` | Read cache effect (HLD-ADR-023) |
 
 **Alerts:** any `failed` email job; `ws_connections` per pod > 25k; DLQ message on any notification consumer; `event_to_email_seconds` p95 > 60 s.
 

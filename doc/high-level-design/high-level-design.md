@@ -5,9 +5,9 @@
 | | |
 |---|---|
 | **Status** | Approved (2026-11-14) |
-| **Last updated** | 2026-11-14 |
+| **Last updated** | 2026-12-01 |
 | **Product design** | [doc/product-design](../product-design/00-overview.md) |
-| **Decision records** | [adr/](adr/README.md) (HLD-ADR-001 … 022) |
+| **Decision records** | [adr/](adr/README.md) (HLD-ADR-001 … 023) |
 
 ## Summary
 
@@ -370,7 +370,7 @@ The delivery-failure flow (ORD-R12, R13, R17) follows the same shape, also orche
 | Connection pooling | CloudNativePG Pooler (PgBouncer, transaction mode) in front of the cluster. Each service has a fixed server-connection budget (launch and order largest), and app-side pool sizes are capped to match, so autoscaling can't exhaust Postgres. |
 | Object storage | S3-compatible (MinIO locally): product images (catalog, public read) and database backups |
 | Backup | CloudNativePG continuous WAL archiving + daily base backup to object storage (MinIO locally, S3-compatible in the cloud). Restore rehearsed once and documented. |
-| Redis | One instance per service. gateway and launch: replica + automatic failover. launch: AOF persistence (fsync every second). Others: single instance (rebuildable cache). |
+| Redis | One instance per service. gateway and launch: replica + automatic failover. launch: AOF persistence (fsync every second). Others: single instance (rebuildable cache). catalog, identity, launch, order, inventory, fulfillment and notification also hold cache-aside read caches there (10 min public and staff views, 60 s per-user data; Redis down = read Postgres) ([HLD-ADR-023](adr/HLD-ADR-023-cache-aside-read-caches.md)). |
 | RabbitMQ | 3-node cluster, quorum queues |
 | Ingress | ingress-nginx (or the cloud load balancer) terminates TLS with cert-manager certificates; forwards to api-gateway |
 | Service mesh | Linkerd (mTLS, allow rules) |
@@ -404,6 +404,7 @@ The delivery-failure flow (ORD-R12, R13, R17) follows the same shape, also orche
 | [HLD-ADR-020](adr/HLD-ADR-020-health-endpoints.md) | Health endpoints: liveness everywhere, started-only readiness on API pods |
 | [HLD-ADR-021](adr/HLD-ADR-021-checkout-latency-excludes-payment.md) | Checkout start latency (QA-03) excludes the payment call |
 | [HLD-ADR-022](adr/HLD-ADR-022-stripe-rate-limit.md) | Stripe rate limit sized to the launch admission rate |
+| [HLD-ADR-023](adr/HLD-ADR-023-cache-aside-read-caches.md) | Cache-aside read caches in every service (proposed) |
 
 ## 11. Risks
 

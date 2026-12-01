@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | **Status** | Approved (2026-11-14) |
-| **Last updated** | 2026-11-14 |
+| **Last updated** | 2026-12-01 |
 | **Product rules** | [05-checkout-payment](../product-design/05-checkout-payment.md) (CHK-R01 … R20), [06-orders-fulfillment](../product-design/06-orders-fulfillment.md) (ORD-R01 … R17), [08-promotions](../product-design/08-promotions.md) (PRM-R01 … R13), LCH-R13 … R16, R19, WAR-R01, ACC-R06, R13, BI-04, BI-05 |
 | **HLD** | [high-level-design.md §5, §8.1 – §8.3, §8.5](../high-level-design/high-level-design.md), HLD-ADR-005, HLD-ADR-013, HLD-ADR-021 |
 | **Depends on** | [00-reliability.md](00-reliability.md), [01-launch.md](01-launch.md), [02-inventory.md](02-inventory.md) |
@@ -139,6 +139,20 @@ Indexes: `(status, deadline_at) WHERE status IN ('creating','pending_payment')` 
 ### 4.4 Settings
 
 **`checkout_settings`** — single row: `express_fee_cents`, `version`, `updated_by`, `updated_at`. The migration seeds `express_fee_cents = 1500`. The tax rate comes from service configuration (`TaxRateBasisPoints`, default `825`), read at checkout start (CHK-R08).
+
+### 4.5 Redis (order's own instance, read cache)
+
+A cache only: Postgres stays the source of truth, and Redis down means a Postgres read. `Order:Redis` is required in API and worker mode, because consumers and sweeps delete keys. Shared rules ([00-reliability §7.8](00-reliability.md#78-read-cache-hld-adr-023), [HLD-ADR-023](../high-level-design/adr/HLD-ADR-023-cache-aside-read-caches.md)). No payment data is cached.
+
+| Key | Content | TTL | Deleted by |
+|---|---|---|---|
+| `cart:{accountId}` | `GetCart`: the cart rows only (`carts.version`, `cart_lines`). Prices and availability are fetched live from catalog and inventory on every call (CHK-R18). | 60 s | `UpsertCartLine`, `RemoveCartLine`, the payment-succeeded consumer's cart cleanup, account deleted |
+| `order:{orderId}:customer` | `GetOrder`, customer view (masked). The key is the order's, not the caller's: a hit whose `account_id` is not the caller's is the same `NOT_FOUND` as an unknown order. | 60 s | Every writer of an order's columns, lines or history (below) |
+| `order:{orderId}:staff` | `GetOrder`, staff view | 10 min | Same as `order:{orderId}:customer` |
+| `orders:{accountId}` | hash, field = `{page}:{size}`: `ListMyOrders` page | 60 s from the hash's creation | Every status transition of the account's orders, including placement (`creating` → `pending_payment`) |
+| `checkout-settings` | `GetCheckoutSettings` (staff) | 10 min | `SetExpressFee` |
+
+**Writers of an order's cached views** (both `order:{orderId}:*` keys, deleted after the transaction commits): every status transition (`Transitions`, which also deletes the account's `orders` hash); the return-requested and return-closed consumers when the order version moves; `ReturnDecided` (`returned_qty`); `RefundCompleted` (`refunded_cents`); `StockAllocated`; the launch-stage `released` batch; account deleted (`ship_to` masked, and the account's cart). `NOT_FOUND` (an unknown order, or one still `creating`) is never cached. A writer that only inserts a row no cached read could have seen (the checkout claim) deletes nothing. Checkout's own read of `express_fee_cents` stays live; only the staff `GetCheckoutSettings` is cached. `SearchOrders` and `ListCoupons` stay on Postgres.
 
 ## 5. Interfaces
 
@@ -428,6 +442,7 @@ On `launch.stage-changed.v1` with `stage = released`: set `launch_released = tru
 | `sagas_running` / `sagas_stuck` | `type` | Saga health |
 | `coupon_redemptions_total` | `result` | Coupon use |
 | `cancellations_total` | `actor`, `result` | Cancel outcomes |
+| `order_read_seconds` | `endpoint` = `get_cart` \| `get_order` \| `list_my_orders` \| `get_checkout_settings`, `cache` = `hit` \| `miss` | Read cache effect (HLD-ADR-023) |
 
 **Alerts:** `sagas_stuck > 0`; checkout p95 > 300 ms; `late_payments_total` rising (deadline too short or payment issues).
 

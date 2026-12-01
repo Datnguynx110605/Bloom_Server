@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | **Status** | Approved (2026-11-12) |
-| **Last updated** | 2026-11-12 |
+| **Last updated** | 2026-12-01 |
 | **Product rules** | [10-accounts-access](../product-design/10-accounts-access.md) ACC-R01 … R14, BI-06 |
 | **HLD** | [high-level-design.md §5, §9.1](../high-level-design/high-level-design.md), HLD-ADR-010, HLD-ADR-011, HLD-ADR-016 |
 | **Decision records** | [LLD-ADR-008](adr/LLD-ADR-008-verify-first-signup.md), [LLD-ADR-013](adr/LLD-ADR-013-revoked-refresh-not-reuse.md) |
@@ -118,6 +118,17 @@ Indexes: `(occurred_at)`, `(actor_id, occurred_at)`, `(target_type, target_id)`.
 | `mfa:used:{accountId}:{step}` | TOTP replay block | 90 s |
 | `code:cooldown:{email}:{purpose}` | resend cooldown | 60 s |
 | `code:hourly:{email}:{purpose}` | codes sent this hour | 1 h |
+
+**Read cache** (API and worker; [00-reliability §7.8](00-reliability.md#78-read-cache-hld-adr-023), [HLD-ADR-023](../high-level-design/adr/HLD-ADR-023-cache-aside-read-caches.md)). Secrets (credentials, tokens, codes) are never cached. `Identity:Redis` is required in both modes: `AuditConsumer` runs in the worker.
+
+| Key | Content | TTL | Deleted by |
+|---|---|---|---|
+| `me:{accountId}` | `GetMe` | 60 s | `ConfirmEmailChange`, `LinkGoogle`, `UnlinkGoogle`, Google sign-in that links an existing account, `ResetPassword`, `ChangeStaffRole` (target), `DeleteAccount` |
+| `addresses:{accountId}` | `ListAddresses` | 60 s | `UpsertAddress` (including default clearing), `DeleteAddress`, `DeleteAccount` |
+| `staff` | `ListStaff` | 10 min | `AcceptStaffInvitation`, `ChangeStaffRole`, `DeactivateStaff`, `ReactivateStaff`, `ResetStaffMfa`, staff MFA re-enrolment, staff sign-in (`last_sign_in_at`) |
+| `audit` | hash, field = SHA-256 of the `QueryAuditLog` request (filters and page token): one page | 10 min from the hash's creation | Every `audit_log` insert: `InviteStaff`, `ChangeStaffRole`, `DeactivateStaff`, `ReactivateStaff`, `ResetStaffMfa`, and `AuditConsumer` (a duplicate message inserts nothing and deletes nothing) |
+
+Writes inside a transaction queue the delete for after its commit; `ConfirmEmailChange`, `LinkGoogle`, `UnlinkGoogle`, Google link, `DeleteAddress`, `InviteStaff` and staff sign-in run without one and delete right after the statement. `NOT_FOUND` is never cached. Writers that only insert a row no cached read could have seen (`CompleteSignUp`) delete nothing.
 
 ### 4.3 Tokens
 
@@ -367,6 +378,7 @@ Inbox transaction: insert `audit_log` with `id = messageId` (`ON CONFLICT DO NOT
 | `codes_sent_total` / `code_failures_total` | `purpose` | Abuse signals |
 | `account_deletions_total` | `result` | ACC-R13 refusals |
 | `audit_entries_total` | `service` | Audit intake |
+| `identity_read_seconds` | `endpoint` = `get_me` \| `list_addresses` \| `list_staff` \| `query_audit_log`, `cache` = `hit` \| `miss` | Read cache effect (HLD-ADR-023) |
 
 **Alerts:** spike in `refresh_total{result="reuse"}` (possible token theft or frontend bug); spike in sign-in failures; any `LAST_ADMIN`-guarded attempt.
 

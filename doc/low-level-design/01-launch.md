@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | **Status** | Approved (2026-11-14) |
-| **Last updated** | 2026-11-14 |
+| **Last updated** | 2026-12-01 |
 | **Product rules** | [04-launch](../product-design/04-launch.md) (LCH-R01 … R28), BI-01, BI-03 |
 | **HLD** | [high-level-design.md §5, §8.1](../high-level-design/high-level-design.md), HLD-ADR-009, HLD-ADR-012 |
 | **Decision records** | [LLD-ADR-012](adr/LLD-ADR-012-admission-paced-per-launch.md) |
@@ -120,8 +120,11 @@ Plus the reliability tables (`outbox_messages`, `inbox_messages`).
 | `wr:{launchId}:passes` | sorted set | member = `passId`, score = expiry (ms) | Deleted when the room closes |
 | `wr:{launchId}:state` | string | Cached public view of the launch and the `sold_out` flag (§6.1); a miss reloads it once per pod per launch | 5 s, refreshed from Postgres |
 | `wr:{launchId}:tick` | string | Admission pacing guard, set `NX` by the admission script (§6.4 step 7, [LLD-ADR-012](adr/LLD-ADR-012-admission-paced-per-launch.md)) | 1000 ms |
+| `admin:launches` | hash | Read cache of `AdminListLaunches` ([00-reliability §7.8](00-reliability.md#78-read-cache-hld-adr-023), [HLD-ADR-023](../high-level-design/adr/HLD-ADR-023-cache-aside-read-caches.md)): field = `{page size}\|{page token}`, one page. Not tied to a launch, so it has no hash tag. | 10 min from the hash's creation |
 
 The `{launchId}` hash tag keeps one launch's keys together, so the admission script runs atomically.
+
+**`admin:launches` is deleted** by every `launches` writer, in the same call that deletes `wr:{launchId}:state` (`StateCache.Drop`, one fire-and-forget `DEL` after the writer's commit): `CreateLaunch` (after its `SaveChanges`, no transaction), `AddLaunchProduct`, `AddLaunchSku`, every other admin edit, the stage scheduler (opening the room) and the admission worker (closing it). Launch does not use `IAfterCommitContext` (HLD-ADR-023). `AdminGetLaunch` stays on Postgres (HLD-ADR-023 D8). Launch keeps its own Redis options (fail-fast while disconnected, default timeouts) because it serves the waiting-room hot path: with Redis down `AdminListLaunches` reads Postgres at once.
 
 ### 4.3 Admission pass token
 
@@ -342,6 +345,7 @@ Every admin change uses optimistic locking (`version`), is audited (`identity.st
 | `holds_total` | `launch`, `result` = `ok` \| `sold_out` \| `limit_exceeded` \| `pass_*` | Checkout outcomes |
 | `hold_seconds` | — | LR-05 |
 | `waiting_room_status_seconds` | — | LR-04 |
+| `launch_read_seconds` | `endpoint` = `admin_list_launches`, `cache` = `hit` \| `miss` | Read cache effect (HLD-ADR-023) |
 | `stuck_holds` | `launch` | Holds `held` > 30 min |
 | `admission_ticks_total` | `launch`, `result` = `admitted` \| `skipped_lock` \| `none` | Worker health |
 

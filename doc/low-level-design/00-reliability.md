@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | **Status** | Approved (2026-11-12) |
-| **Last updated** | 2026-11-12 |
+| **Last updated** | 2026-12-01 |
 | **Component** | Shared reliability library used by every domain service (plumbing only, no domain code) |
 | **HLD** | [high-level-design.md §9.2](../high-level-design/high-level-design.md#92-reliability-patterns), HLD-ADR-005 … 009 |
 | **Decision records** | [LLD-ADR-001 … 006, 009 … 011, 015](adr/README.md) |
@@ -337,6 +337,25 @@ A `DeadLetterAdmin` gRPC service from the library, hosted by each domain service
 |---|---|
 | `messageId` not in the DLQ | `NOT_FOUND` / `DLQ_MESSAGE_NOT_FOUND` (after the full pass) |
 | Queue is not one of the service's DLQs | `NOT_FOUND` / `DLQ_NOT_FOUND` |
+
+### 7.8 Read cache ([HLD-ADR-023](../high-level-design/adr/HLD-ADR-023-cache-aside-read-caches.md))
+
+Plumbing only (`Bloom.Shared.Caching`: `ReadCache`, `ReadMetrics`, `BloomRedis`). A service owns its keys, TTL choice and the list of writes that delete each key; it caches only rows it owns. §1 keeps domain Redis usage out of scope: this section is only the shared cache-aside helper.
+
+| Part | Rule |
+|---|---|
+| Read | `GET` key → hit: return; miss: load from Postgres, `SET` with TTL. Values are protobuf bytes. A loader that throws (`NOT_FOUND`, validation) stores nothing. |
+| TTL | `ReadCache.Shared` 10 min (public and staff views), `ReadCache.PerUser` 60 s (per-user data). A service may compute a shorter TTL from the loaded value (fulfillment `GetCoverage`); a TTL of zero or less stores nothing. |
+| Paged lists | One Redis hash per list owner, field = canonical request (`ReadCache.Field` = SHA-256 of the request, or a short `page:size` string). `HSET` then `EXPIRE … NX`: the hash TTL is set only when the hash is created, so a hot hash still expires within its TTL. One `DEL` of the hash clears every page. Variants with different TTLs use separate keys. |
+| Redis failure = miss | A Redis exception or timeout on the `GET` is a miss and the following `SET` is skipped; a failed `SET` is ignored. A request never fails because of Redis. Connections come from `BloomRedis.Connect`: `AbortOnConnectFail = false`, connect, async and sync timeouts 1 s, so a slow Redis costs about 1 s before the Postgres read. (launch keeps its own fail-fast options, [01-launch §4.2](01-launch.md#42-redis-launchs-own-instance-aof--replica).) |
+| Delete, fire-and-forget | `ReadCache.Delete(keys)` sends `DEL` with `CommandFlags.FireAndForget`: never awaited, never logged, never throws. A lost delete leaves the entry until its TTL. |
+| Delete after commit | Inside an explicit EF transaction (an API write in a transaction, every consumer through the consumer host): `ReadCache.DeleteAfterCommit(db, keys)` queues the delete on the DbContext's `IAfterCommitContext.AfterCommit`, run by `AfterCommitInterceptor` once the transaction commits and discarded on rollback. Queue it after `BeginTransactionAsync`: starting a transaction clears queued actions. |
+| Delete without a transaction | A lone `ExecuteUpdate` / `ExecuteDelete`, or a `SaveChanges` that EF runs without a transaction, raises no commit event: call `ReadCache.Delete(keys)` right after the statement returns. |
+| Both processes | Consumers run in API and worker, sweeps and jobs in the worker, so every service that caches registers `ReadCache` and a Redis connection in both modes. |
+| No race guard | A slow reader may set an old value after a writer's delete (HLD-ADR-023 D2). The TTL bounds it. |
+| Metric | Histogram `<service>_read_seconds` (`catalog_`, `identity_`, `launch_`, `notification_`, `order_`, `inventory_`, `fulfillment_`), labels `endpoint`, `cache` = `hit` \| `miss`, seconds of the whole call. |
+
+Catalog and launch do not implement `IAfterCommitContext`: catalog deletes through its `CacheInvalidation` collector ([08-catalog §6.3](08-catalog.md#63-cache-cache-aside-delete-on-write)), launch through `StateCache.Drop` after its commit ([01-launch §4.2](01-launch.md#42-redis-launchs-own-instance-aof--replica)).
 
 ## 8. Error contract ([LLD-ADR-003](adr/LLD-ADR-003-error-contract.md))
 
