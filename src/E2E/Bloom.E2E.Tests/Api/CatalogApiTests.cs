@@ -538,7 +538,7 @@ public sealed class CatalogApiTests
         await (await anon.SendAsync(HttpMethod.Get, $"/api/catalog/products/by-slug/{plan.GetProperty("slug").GetString()}")).ExpectErrorAsync(404, "NOT_FOUND");
         await (await anon.SendAsync(HttpMethod.Get, $"/api/catalog/products/{Id(plan)}")).ExpectErrorAsync(404, "NOT_FOUND");
         var search = await anon.GetJsonAsync($"/api/catalog/products?categoryId={category}");
-        Assert.Equal(2, search.GetProperty("total").GetInt32());
+        Assert.Equal(2, Items(search).Length);
         Assert.DoesNotContain(Items(search), c => Id(c) == Id(plan));
 
         // Replacing the set removes the plan from the page.
@@ -706,9 +706,8 @@ public sealed class CatalogApiTests
         var draft = await CreateProductAsync(admin, Id(top)); // not visible
         await CreateSkuAsync(admin, draft, 5_000);
 
-        var byTop = await Poll.UntilAsync(async () => await anon.GetJsonAsync($"/api/catalog/products?categoryId={Id(top)}"), r => r.GetProperty("total").GetInt32() == 3, "all three products under the top category");
-        Assert.Equal(1, byTop.GetProperty("page").GetInt32());
-        Assert.Equal(24, byTop.GetProperty("pageSize").GetInt32()); // the default
+        var byTop = await Poll.UntilAsync(async () => await anon.GetJsonAsync($"/api/catalog/products?categoryId={Id(top)}"), r => Items(r).Length == 3, "all three products under the top category");
+        Assert.Equal("", byTop.GetProperty("nextPageToken").GetString()); // three fit in the default page
         Assert.DoesNotContain(Items(byTop), c => Id(c) == Id(draft));
         var card = Items(byTop).Single(c => Id(c) == Id(mid));
         Assert.Equal(mid.GetProperty("slug").GetString(), card.GetProperty("slug").GetString());
@@ -719,15 +718,15 @@ public sealed class CatalogApiTests
         Assert.Equal([Id(cheap), Id(mid), Id(dear)], Items(await anon.GetJsonAsync($"/api/catalog/products?categoryId={Id(top)}&sort=price_asc")).Select(Id));
         Assert.Equal([Id(dear), Id(mid), Id(cheap)], Items(await anon.GetJsonAsync($"/api/catalog/products?categoryId={Id(top)}&sort=price_desc")).Select(Id));
         Assert.Equal([Id(mid), Id(dear), Id(cheap)], Items(await anon.GetJsonAsync($"/api/catalog/products?categoryId={Id(top)}&sort=newest")).Select(Id));
-        Assert.Equal(3, (await anon.GetJsonAsync($"/api/catalog/products?categoryId={Id(top)}&sort=rating")).GetProperty("total").GetInt32());
+        Assert.Equal(3, Items(await anon.GetJsonAsync($"/api/catalog/products?categoryId={Id(top)}&sort=rating")).Length);
         Assert.Equal([Id(mid)], Items(await anon.GetJsonAsync($"/api/catalog/products?categoryId={Id(top)}&priceMin=15000&priceMax=25000")).Select(Id));
         Assert.Equal([Id(mid), Id(dear)], Items(await anon.GetJsonAsync($"/api/catalog/products?categoryId={Id(top)}&priceMin=20000&sort=price_asc")).Select(Id));
 
-        var page = await anon.GetJsonAsync($"/api/catalog/products?categoryId={Id(top)}&sort=price_asc&page=2&pageSize=2");
-        Assert.Equal(3, page.GetProperty("total").GetInt32());
-        Assert.Equal(2, page.GetProperty("page").GetInt32());
-        Assert.Equal(2, page.GetProperty("pageSize").GetInt32());
+        var first = await anon.GetJsonAsync($"/api/catalog/products?categoryId={Id(top)}&sort=price_asc&pageSize=2");
+        Assert.Equal([Id(cheap), Id(mid)], Items(first).Select(Id));
+        var page = await anon.GetJsonAsync($"/api/catalog/products?categoryId={Id(top)}&sort=price_asc&pageSize=2&pageToken={Uri.EscapeDataString(first.GetProperty("nextPageToken").GetString()!)}");
         Assert.Equal([Id(dear)], Items(page).Select(Id));
+        Assert.Equal("", page.GetProperty("nextPageToken").GetString());
     }
 
     [Fact]
@@ -758,8 +757,8 @@ public sealed class CatalogApiTests
             async () => Items(await anon.GetJsonAsync($"/api/catalog/products?q={word}%20pro%20max%20256")).Select(Id).ToArray(),
             ids => ids.Length > 0, "the text search to find the product");
         Assert.Equal([Id(phone)], found);
-        Assert.Equal(2, (await anon.GetJsonAsync($"/api/catalog/products?q={word}%20pro%20max")).GetProperty("total").GetInt32());
-        Assert.Equal(0, (await anon.GetJsonAsync($"/api/catalog/products?q={word}%20pro%20max%20nosuchterm")).GetProperty("total").GetInt32());
+        Assert.Equal(2, Items(await anon.GetJsonAsync($"/api/catalog/products?q={word}%20pro%20max")).Length);
+        Assert.Empty(Items(await anon.GetJsonAsync($"/api/catalog/products?q={word}%20pro%20max%20nosuchterm")));
 
         string Filter(params string[] ids) => $"/api/catalog/products?categoryId={category}&" + string.Join("&", ids.Select(i => "optionValueIds=" + i));
         Assert.Equal([Id(phone)], Items(await anon.GetJsonAsync(Filter(storageIds[0], colorIds[0]))).Select(Id)); // 256 + Black: one SKU has both
@@ -768,7 +767,7 @@ public sealed class CatalogApiTests
         Assert.Empty(Items(await anon.GetJsonAsync(Filter(Guid.NewGuid().ToString()))));
 
         // A query of only stop words filters nothing (§8).
-        Assert.Equal(2, (await anon.GetJsonAsync($"/api/catalog/products?categoryId={category}&q=the%20and")).GetProperty("total").GetInt32());
+        Assert.Equal(2, Items(await anon.GetJsonAsync($"/api/catalog/products?categoryId={category}&q=the%20and")).Length);
     }
 
     [Fact]
@@ -778,7 +777,7 @@ public sealed class CatalogApiTests
         var anon = Users.Anonymous();
         await (await anon.SendAsync(HttpMethod.Get, "/api/catalog/products?sort=bogus")).ExpectValidationAsync("sort");
         await (await anon.SendAsync(HttpMethod.Get, "/api/catalog/products?pageSize=49")).ExpectValidationAsync("page_size");
-        await (await anon.SendAsync(HttpMethod.Get, "/api/catalog/products?page=-1")).ExpectValidationAsync("page");
+        await (await anon.SendAsync(HttpMethod.Get, "/api/catalog/products?pageToken=nope")).ExpectValidationAsync("page_token");
         await (await anon.SendAsync(HttpMethod.Get, "/api/catalog/products?categoryId=nope")).ExpectValidationAsync("category_id");
         await (await anon.SendAsync(HttpMethod.Get, "/api/catalog/products?optionValueIds=nope")).ExpectValidationAsync("option_value_ids");
     }
@@ -791,7 +790,7 @@ public sealed class CatalogApiTests
         var anon = Users.Anonymous();
         var category = Id(await NewCategoryAsync(admin));
         var (product, _) = await PublishedAsync(admin, category);
-        async Task<int> TotalAsync() => (await anon.GetJsonAsync($"/api/catalog/products?categoryId={category}")).GetProperty("total").GetInt32();
+        async Task<int> TotalAsync() => Items(await anon.GetJsonAsync($"/api/catalog/products?categoryId={category}")).Length;
 
         await Poll.UntilAsync(TotalAsync, n => n == 1, "the published product in search");
         var archived = await admin.Http.PostJsonAsync($"{Admin}/products/{Id(product)}/archive", new { version = product.GetProperty("version") });

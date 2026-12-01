@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using Bloom.Catalog.Caching;
 using Bloom.Catalog.Context;
 using Bloom.Catalog.Data;
@@ -121,7 +122,7 @@ public sealed class PublicService(CatalogDbContext db, CatalogCache cache, ReadC
     {
         var started = Stopwatch.GetTimestamp();
         var ct = context.CancellationToken;
-        var (page, size, _) = Inputs.Paging(request.Page, request.PageSize, 24, 48);
+        var size = Inputs.PageSize(request.PageSize, 24, 48);
         var sort = request.Sort == "" ? "relevance" : request.Sort;
         if (!Sorts.Contains(sort)) throw CatalogErrors.Validation("sort", $"sort must be one of {string.Join(", ", Sorts)}.");
         var categoryId = request.CategoryId == "" ? (Guid?)null
@@ -129,11 +130,13 @@ public sealed class PublicService(CatalogDbContext db, CatalogCache cache, ReadC
         var optionIds = request.OptionValueIds
             .Select(id => Guid.TryParse(id, out var g) ? g : throw CatalogErrors.Validation("option_value_ids", "option_value_ids must be UUIDs."))
             .Distinct().Order().ToArray();
+        var q = request.Q.Trim();
+        var after = DecodeAfter(request.PageToken, sort, q != ""); // before the cache lookup, so a bad token never reads it
 
         // The canonical request is the cache key: defaults applied, ids sorted.
         var canonical = new SearchProductsRequest
         {
-            Q = request.Q.Trim(), CategoryId = categoryId?.ToString() ?? "", Sort = sort, Page = page, PageSize = size,
+            Q = q, CategoryId = categoryId?.ToString() ?? "", Sort = sort, PageToken = request.PageToken, PageSize = size,
             OptionValueIds = { optionIds.Select(g => g.ToString()) },
         };
         if (request.HasPriceMin) canonical.PriceMin = request.PriceMin;
@@ -146,12 +149,63 @@ public sealed class PublicService(CatalogDbContext db, CatalogCache cache, ReadC
         if (result is null)
         {
             var queryStarted = Stopwatch.GetTimestamp();
-            result = await QueryAsync(canonical, categoryId, optionIds, ct);
+            result = await QueryAsync(canonical, categoryId, optionIds, after, ct);
             metrics.Search(Stopwatch.GetElapsedTime(queryStarted).TotalSeconds);
             if (!failed) await cache.SetAsync(key!, result);
         }
         metrics.Read("search_products", hit, Stopwatch.GetElapsedTime(started).TotalSeconds);
         return result;
+    }
+
+    /// <summary>
+    /// The keys of the last row that a <c>page_token</c> carries, ending in the id; null for the first page. Relevance with text ranks,
+    /// so its token has one key more than without text (where it sorts as <c>newest</c>, ruling P3).
+    /// </summary>
+    private static object?[]? DecodeAfter(string token, string sort, bool ranked)
+    {
+        if (token == "") return null;
+        var tag = $"search:{sort}";
+        try
+        {
+            return sort switch
+            {
+                "price_asc" or "price_desc" => Values(PageToken.Decode<long?, Guid>(token, tag)),
+                "rating" => Values(PageToken.Decode<int, int, Guid>(token, tag)),
+                "relevance" when ranked => Values(PageToken.Decode<float, DateTimeOffset?, Guid>(token, tag)),
+                _ => Values(PageToken.Decode<DateTimeOffset?, Guid>(token, tag)),
+            };
+        }
+        catch (InvalidPageTokenException) { throw CatalogErrors.Validation("page_token", PageToken.InvalidMessage); }
+
+        static object?[] Values(ITuple keys) => [.. Enumerable.Range(0, keys.Length).Select(i => keys[i])];
+    }
+
+    /// <summary>
+    /// The predicate for the rows strictly after <paramref name="after"/> under the sort's <c>ORDER BY</c> (NULLS LAST, then <c>p.id</c>),
+    /// from the spec's <c>After(i)</c>; <paramref name="p"/> turns a value into a parameter placeholder.
+    /// </summary>
+    private static string SeekAfter(string sort, string? tsquery, object?[] after, Func<object, string> p)
+    {
+        string? V(int i) => after[i] is { } value ? p(value) : null;
+        (string Sql, bool Desc, bool Nullable, string? Value)[] keys = sort switch
+        {
+            "price_asc" or "price_desc" => [("p.min_price_cents", sort == "price_desc", true, V(0))],
+            // The ratio is null when the count is 0, as the column's is.
+            "rating" => [("p.rating_sum::numeric / NULLIF(p.rating_count, 0)", true, true, (int)after[1]! == 0 ? null : $"{p(after[0]!)}::numeric / NULLIF({p(after[1]!)}, 0)"),
+                ("p.rating_count", true, false, V(1))],
+            "relevance" when tsquery is not null => [($"ts_rank_cd(p.search_vector, {tsquery})", true, false, V(0)), ("p.published_at", true, true, V(1))],
+            _ => [("p.published_at", true, true, V(0))],
+        };
+        return After(0);
+
+        string After(int i)
+        {
+            if (i == keys.Length) return $"p.id > {p(after[^1]!)}";
+            var (sql, desc, nullable, v) = keys[i];
+            return v is null
+                ? $"({sql} IS NULL AND {After(i + 1)})"
+                : $"({sql} {(desc ? "<" : ">")} {v} OR ({sql} = {v} AND {After(i + 1)}){(nullable ? $" OR {sql} IS NULL" : "")})";
+        }
     }
 
     private sealed class CardRow
@@ -164,12 +218,14 @@ public sealed class PublicService(CatalogDbContext db, CatalogCache cache, ReadC
         public int RatingCount { get; set; }
         public string? ImageKey { get; set; }
         public string? LaunchStage { get; set; }
+        public DateTimeOffset? PublishedAt { get; set; }
+        public float? Rank { get; set; }
     }
 
-    /// <summary>08-catalog §6.2 and plan R19; <paramref name="r"/> is the canonical request.</summary>
-    private async Task<SearchProductsResponse> QueryAsync(SearchProductsRequest r, Guid? categoryId, Guid[] optionIds, CancellationToken ct)
+    /// <summary>08-catalog §6.2 and plan R19; <paramref name="r"/> is the canonical request, <paramref name="after"/> its decoded token.</summary>
+    private async Task<SearchProductsResponse> QueryAsync(SearchProductsRequest r, Guid? categoryId, Guid[] optionIds, object?[]? after, CancellationToken ct)
     {
-        var result = new SearchProductsResponse { Page = r.Page, PageSize = r.PageSize };
+        var result = new SearchProductsResponse();
 
         // Option values group by type name, case-insensitively, across products (owner item 4); an unknown id can match nothing.
         var chosen = optionIds.Length == 0 ? [] : await (
@@ -208,22 +264,22 @@ public sealed class PublicService(CatalogDbContext db, CatalogCache cache, ReadC
             "relevance" when tsquery is not null => $"ts_rank_cd(p.search_vector, {tsquery}) DESC, p.published_at DESC NULLS LAST",
             _ => "p.published_at DESC NULLS LAST", // newest; relevance without text
         };
+        if (after is not null) where.Add(SeekAfter(r.Sort, tsquery, after, P));
         var filter = string.Join(" AND ", where);
+        var rank = r.Sort == "relevance" && tsquery is not null ? $"ts_rank_cd(p.search_vector, {tsquery})" : "NULL::real"; // SqlQueryRaw needs every column
 
         // Only constants and numbered placeholders are concatenated into the SQL; every value travels as a parameter.
-        var countSql = $"SELECT count(*)::int AS \"Value\" FROM products p WHERE {filter}";
-        result.Total = await db.Database.SqlQueryRaw<int>(countSql, [.. args]).SingleAsync(ct);
         var pageSql = $"""
             SELECT p.id AS "Id", p.slug AS "Slug", p.name AS "Name", p.min_price_cents AS "MinPriceCents", p.rating_sum AS "RatingSum",
-              p.rating_count AS "RatingCount", p.launch_stage AS "LaunchStage",
+              p.rating_count AS "RatingCount", p.launch_stage AS "LaunchStage", p.published_at AS "PublishedAt", {rank} AS "Rank",
               (SELECT i.storage_key FROM product_images i WHERE i.product_id = p.id AND i.status = 'ready' ORDER BY i.position, i.id LIMIT 1) AS "ImageKey"
             FROM products p WHERE {filter}
             ORDER BY {order}, p.id
-            LIMIT {P(r.PageSize)} OFFSET {P((long)(r.Page - 1) * r.PageSize)}
+            LIMIT {P(r.PageSize + 1)}
             """;
         var rows = await db.Database.SqlQueryRaw<CardRow>(pageSql, [.. args]).ToListAsync(ct);
 
-        result.Items.AddRange(rows.Select(c =>
+        result.Items.AddRange(rows.Take(r.PageSize).Select(c =>
         {
             var card = new ProductCard
             {
@@ -234,6 +290,18 @@ public sealed class PublicService(CatalogDbContext db, CatalogCache cache, ReadC
             if (c.MinPriceCents is { } min) card.MinPriceCents = min;
             return card;
         }));
+        if (rows.Count > r.PageSize)
+        {
+            var last = rows[r.PageSize - 1];
+            object?[] keys = r.Sort switch
+            {
+                "price_asc" or "price_desc" => [last.MinPriceCents, last.Id],
+                "rating" => [last.RatingSum, last.RatingCount, last.Id],
+                "relevance" when tsquery is not null => [last.Rank, last.PublishedAt, last.Id],
+                _ => [last.PublishedAt, last.Id],
+            };
+            result.NextPageToken = PageToken.Encode($"search:{r.Sort}", keys);
+        }
         return result;
     }
 
