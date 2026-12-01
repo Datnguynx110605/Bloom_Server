@@ -17,10 +17,9 @@ namespace Bloom.Inventory.Services;
 /// <summary>02-inventory §3 component <c>Warehouse API</c>: staff only, transcoded to JSON under <c>/api/admin/inventory</c>.</summary>
 public sealed partial class WarehouseService(
     InventoryDbContext db, IdempotencyGuard guard, StockLocks locks, Ledger ledger, Allocator allocator, Audit audit,
-    CatalogInternal.CatalogInternalClient catalog, InventoryMetrics metrics, ReadCache cache) : InventoryWarehouse.InventoryWarehouseBase
+    CatalogInternal.CatalogInternalClient catalog, InventoryMetrics metrics, ReadCache cache, InventoryOptions options) : InventoryWarehouse.InventoryWarehouseBase
 {
     private const int MaxNoteLength = 500;
-    private static readonly TimeSpan CatalogDeadline = TimeSpan.FromSeconds(2);
 
     private sealed record Line(Guid SkuId, int Quantity, List<string> Serials, List<string> Imeis);
 
@@ -175,7 +174,7 @@ public sealed partial class WarehouseService(
         try
         {
             return await catalog.LockSkuForStockAsync(new LockSkuForStockRequest { SkuId = skuId.ToString("D") },
-                deadline: DateTime.UtcNow + CatalogDeadline, cancellationToken: ct);
+                deadline: DateTime.UtcNow + options.CatalogDeadline, cancellationToken: ct);
         }
         catch (RpcException e) when (e.StatusCode == StatusCode.NotFound)
         {

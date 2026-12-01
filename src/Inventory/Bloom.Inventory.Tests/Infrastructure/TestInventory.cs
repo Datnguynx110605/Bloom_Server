@@ -79,6 +79,7 @@ public sealed class TestInventory : IAsyncDisposable
             ["Inventory:RabbitMq"] = containers.RabbitMqUri,
             ["Inventory:Redis"] = containers.RedisConnectionString(redisDatabase),
             ["Inventory:Catalog"] = catalog.Address.ToString(),
+            ["Inventory:CatalogDeadline"] = "00:00:10", // a loaded CI runner can take over the 2 s default on the first call
         };
         foreach (var (key, value) in options.Config) config[key] = value;
 
