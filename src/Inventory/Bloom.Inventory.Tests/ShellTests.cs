@@ -17,6 +17,7 @@ public class ShellTests(Containers containers)
     {
         ["Inventory:Database"] = "Host=localhost;Database=unused",
         ["Inventory:RabbitMq"] = "amqp://localhost:5672",
+        ["Inventory:Redis"] = "localhost:6379",
         ["Inventory:Catalog"] = "http://localhost:8080",
     };
 
@@ -34,7 +35,7 @@ public class ShellTests(Containers containers)
         Assert.Contains("Inventory:Mode", e.Message);
     }
 
-    [Theory, InlineData("Inventory:Database"), InlineData("Inventory:RabbitMq"), InlineData("Inventory:Catalog")]
+    [Theory, InlineData("Inventory:Database"), InlineData("Inventory:RabbitMq"), InlineData("Inventory:Redis"), InlineData("Inventory:Catalog")]
     public void Missing_config_fails_at_build_naming_the_key(string key)
     {
         foreach (var mode in new[] { "api", "worker" })

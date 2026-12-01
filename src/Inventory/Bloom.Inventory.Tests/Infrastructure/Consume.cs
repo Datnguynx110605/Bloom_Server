@@ -23,5 +23,6 @@ public static class Consume
         await db.SaveChangesAsync(ct);
         if (commit) await tx.CommitAsync(ct);
         else await tx.RollbackAsync(ct);
+        await t.CacheSettledAsync();
     }
 }

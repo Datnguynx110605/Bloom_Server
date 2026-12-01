@@ -6,6 +6,7 @@ using Bloom.Inventory.Observability;
 using Bloom.Inventory.Services;
 using Bloom.Inventory.Worker;
 using Bloom.Shared;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Messaging;
 using Bloom.Shared.Observability;
 using Bloom.Shared.Persistence;
@@ -39,6 +40,7 @@ public static class InventoryApp
         builder.Services.AddSingleton<InventoryMetrics>();
         builder.Services.AddSingleton<AfterCommitInterceptor>();
         builder.Services.AddDbContext<InventoryDbContext>((sp, o) => o.UseNpgsql(options.Database).AddInterceptors(sp.GetRequiredService<AfterCommitInterceptor>()));
+        builder.Services.AddSingleton(_ => BloomRedis.Connect(options.Redis)).AddBloomReadCache(); // both modes: the consumers drop the cached serial
         var bloom = builder.Services.AddBloom<InventoryDbContext>(o =>
         {
             o.ServiceName = "inventory";

@@ -1,9 +1,11 @@
 using System.Linq.Expressions;
+using Bloom.Inventory.Caching;
 using Bloom.Inventory.Context;
 using Bloom.Inventory.Data;
 using Bloom.Inventory.Domain;
 using Bloom.Inventory.Errors;
 using Bloom.Inventory.V1;
+using Bloom.Shared.Caching;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
@@ -77,14 +79,17 @@ public sealed partial class WarehouseService
     {
         Caller.From(context).RequireStaff(Caller.SerialReaders);
         var serial = Inputs.Serial(request.Serial, "serial");
-        var unit = await db.SerialUnits.AsNoTracking().Where(u => u.Serial == serial)
-            .Select(u => new SerialRow(u.Serial, u.Imei, u.SkuId, u.Status, u.RefId, u.ReceiptId, u.UpdatedAt)).SingleOrDefaultAsync(context.CancellationToken)
-            ?? throw InventoryErrors.Error(InventoryErrors.NotFound, "No such serial.");
-        return new SerialUnitView
+        return await cache.GetOrLoadAsync("get_serial", CacheKeys.Serial(serial), SerialUnitView.Parser, ReadCache.Shared, async () =>
         {
-            Serial = unit.Serial, Imei = unit.Imei ?? "", SkuId = unit.SkuId.ToString(), Status = unit.Status, RefId = unit.RefId?.ToString() ?? "",
-            ReceiptId = unit.ReceiptId.ToString(), UpdatedAt = Timestamp.FromDateTimeOffset(unit.UpdatedAt),
-        };
+            var unit = await db.SerialUnits.AsNoTracking().Where(u => u.Serial == serial)
+                .Select(u => new SerialRow(u.Serial, u.Imei, u.SkuId, u.Status, u.RefId, u.ReceiptId, u.UpdatedAt)).SingleOrDefaultAsync(context.CancellationToken)
+                ?? throw InventoryErrors.Error(InventoryErrors.NotFound, "No such serial."); // never cached
+            return new SerialUnitView
+            {
+                Serial = unit.Serial, Imei = unit.Imei ?? "", SkuId = unit.SkuId.ToString(), Status = unit.Status, RefId = unit.RefId?.ToString() ?? "",
+                ReceiptId = unit.ReceiptId.ToString(), UpdatedAt = Timestamp.FromDateTimeOffset(unit.UpdatedAt),
+            };
+        });
     }
 
     /// <summary>R19: <c>page</c> 0 is 1, <c>page_size</c> 0 is 50 and at most 100. Returns the row offset (capped at <c>int.MaxValue</c>, past any real table) and the page size.</summary>

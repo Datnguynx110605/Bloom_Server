@@ -79,6 +79,7 @@ x-catalog-env: &catalog-env
 
 x-inventory-env: &inventory-env
   Inventory__Database: Host=postgres;Database=bloom_inventory;Username=inventory_app;Password=inventory-app-loadtest;Maximum Pool Size=30
+  Inventory__Redis: inventory-redis:6379
   Inventory__RabbitMq: amqp://bloom:bloom@rabbitmq:5672
   Inventory__Catalog: http://catalog:8081
 
@@ -218,6 +219,7 @@ services:
   identity-redis: *redis
   notification-redis: *redis
   order-redis: *redis
+  inventory-redis: *redis
   launch-redis:
     <<: *redis
     command: ["redis-server", "--appendonly", "yes"]

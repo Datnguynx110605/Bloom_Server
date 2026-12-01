@@ -1,8 +1,10 @@
+using Bloom.Inventory.Caching;
 using Bloom.Inventory.Context;
 using Bloom.Inventory.Contracts;
 using Bloom.Inventory.Data;
 using Bloom.Inventory.Domain;
 using Bloom.Inventory.Errors;
+using Bloom.Shared.Caching;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
@@ -10,7 +12,7 @@ using Microsoft.EntityFrameworkCore;
 namespace Bloom.Inventory.Services;
 
 /// <summary>02-inventory §3 component <c>Packing API</c> (§5.1, §6.6): fulfillment assigns serials to a committed allocation while packing. Plan R16; each call runs its own transaction (R10) and writes no ledger rows.</summary>
-public sealed class PackingService(InventoryDbContext db, StockLocks locks, Audit audit) : InventoryPacking.InventoryPackingBase
+public sealed class PackingService(InventoryDbContext db, StockLocks locks, Audit audit, ReadCache cache) : InventoryPacking.InventoryPackingBase
 {
     public override async Task<Empty> AssignSerial(AssignSerialRequest request, ServerCallContext context)
     {
@@ -99,6 +101,7 @@ public sealed class PackingService(InventoryDbContext db, StockLocks locks, Audi
             WHERE serial = {serial} AND sku_id = {skuId} AND status = {from}
             """, ct);
         if (changed == 0) throw NotAvailable();
+        cache.DeleteAfterCommit(db, CacheKeys.Serial(serial)); // every caller has begun its transaction
     }
 
     /// <summary>Owner item 2: a call without the gateway's headers audits with an empty actor.</summary>

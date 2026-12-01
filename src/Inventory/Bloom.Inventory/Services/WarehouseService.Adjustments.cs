@@ -1,3 +1,4 @@
+using Bloom.Inventory.Caching;
 using Bloom.Inventory.Context;
 using Bloom.Inventory.Data;
 using Bloom.Inventory.Domain;
@@ -51,6 +52,7 @@ public sealed partial class WarehouseService
                         ? InventoryErrors.Error(InventoryErrors.SerialAssigned, "The serial is assigned to an order.")
                         : InventoryErrors.Error(InventoryErrors.SerialNotAvailable, "The serial is not in stock for this SKU.");
                 }
+                cache.DeleteAfterCommit(db, CacheKeys.Serial(a.Serial));
             }
             else if (a.Serial is not null) // increase: a lost unit comes back
             {
@@ -59,6 +61,7 @@ public sealed partial class WarehouseService
                     WHERE serial = {a.Serial} AND sku_id = {a.SkuId} AND status = {SerialStatuses.Lost}
                     """, ct) == 0)
                     throw InventoryErrors.Error(InventoryErrors.SerialNotAvailable, "The serial is not a lost unit of this SKU.");
+                cache.DeleteAfterCommit(db, CacheKeys.Serial(a.Serial));
             }
             else if (a.NewSerial is not null)
             {
