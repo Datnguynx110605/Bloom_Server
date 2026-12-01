@@ -1,6 +1,6 @@
 # Cursor pagination for every list — Design
 
-Status: draft for owner review · Branch `feat/cursor-pagination` (stacked on `feat/cache-aside`, PR #27) · Architectural task
+Status: approved by the owner (2026-12-01) · Branch `feat/cursor-pagination` (stacked on `feat/cache-aside`, PR #27) · Architectural task
 
 ## Intent
 
