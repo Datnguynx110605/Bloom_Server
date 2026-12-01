@@ -251,6 +251,19 @@ public class ReceiptTests(Containers containers)
     }
 
     [Fact]
+    public async Task Catalog_slower_than_the_configured_deadline_is_unavailable()
+    {
+        await using var t = await TestInventory.StartAsync(containers, o => o.Config["Inventory:CatalogDeadline"] = "00:00:00.200");
+        var sku = Seed.Sku(t);
+        t.Catalog.Delay = TimeSpan.FromSeconds(2);
+
+        using var slow = await PostAsync(t, new { lines = new[] { Line(sku, 3) } }, TestCaller.Staff("warehouse"), Guid.NewGuid());
+
+        await slow.ExpectErrorAsync(503, "CATALOG_UNAVAILABLE");
+        await AssertNothingWrittenAsync(t);
+    }
+
+    [Fact]
     public async Task Catalog_down_on_first_receipt_writes_nothing()
     {
         await using var t = await TestInventory.StartAsync(containers);

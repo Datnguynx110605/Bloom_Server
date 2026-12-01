@@ -68,7 +68,9 @@
 | `search_vector` | `tsvector` | maintained on write: name (A), option values (B), category name (B), description (C); English config |
 | `version` | `bigint` | |
 
-Indexes: GIN on `search_vector`; `(category_id, status)`; `(min_price_cents)`; `(published_at)`.
+Indexes: GIN on `search_vector`; `(category_id, status)`; `(updated_at DESC, id)` `ix_products_updated_desc_id` (`AdminListProducts`); three partial indexes, each `WHERE` the public-visibility predicate of §6.1 (without its table alias), one per indexed `SearchProducts` sort (§6.2): `ix_products_search_price_asc` `(min_price_cents, id)` (ascending is `NULLS LAST` in PostgreSQL), `ix_products_search_price_desc` `(min_price_cents DESC NULLS LAST, id)`, `ix_products_search_newest` `(published_at DESC NULLS LAST, id)`. All added by [HLD-ADR-024](../high-level-design/adr/HLD-ADR-024-cursor-pagination.md).
+
+The single-column `(min_price_cents)` and `(published_at)` indexes are dropped: ascending, a backward scan gives `NULLS FIRST`, so they could not serve the `DESC NULLS LAST` sorts, and no other query used them.
 
 **`option_types`**: `id`, `product_id`, `name`, `position`. **`option_values`**: `id`, `option_type_id`, `value`, `position`.
 
@@ -106,7 +108,7 @@ Indexes: GIN on `search_vector`; `(category_id, status)`; `(min_price_cents)`; `
 | `version` | `bigint` | |
 | `created_at`, `updated_at` | | |
 
-`UNIQUE (product_id, account_id) WHERE account_id IS NOT NULL` (REV-R03).
+`UNIQUE (product_id, account_id) WHERE account_id IS NOT NULL` (REV-R03). Indexes for the lists: `(product_id, created_at)` (`ListReviews`, `AdminListReviews` by product); `(status, created_at, id)` `ix_reviews_status_created_id` and `(created_at, id)` `ix_reviews_created_id` (`AdminListReviews` with a status, and unfiltered; [HLD-ADR-024](../high-level-design/adr/HLD-ADR-024-cursor-pagination.md)).
 
 **`review_eligibility`**: PK `(account_id, product_id)`, `first_delivered_at` (REV-R01).
 **`reviewer_names`**: PK `account_id`, `display_name` ("First L."), `updated_at`, from identity events. `display_name` derives from identity's `name`: trim, split on whitespace: first word + space + first letter of the last word + `.` (`Mary Jane Watson` → `Mary W.`). One word → that word (`Cher`). Empty → `Bloom customer` (§8 fallback). `updated_at` is set from the event's `OccurredAt`; an upsert applies only if it is newer (the newest event wins).
@@ -133,18 +135,18 @@ Bucket `bloom-product-images` (MinIO locally, S3-compatible in the cloud), publi
 | Method | Caller | Request → Response |
 |---|---|---|
 | `ListCategories` | Public | → tree |
-| `SearchProducts` | Public | `q?`, `category_id?`, `price_min?`, `price_max?`, `option_value_ids[]?`, `sort` (`relevance` \| `price_asc` \| `price_desc` \| `newest` \| `rating`), `page`, `page_size ≤ 48` → products with min price, rating, first image |
+| `SearchProducts` | Public | `q?`, `category_id?`, `price_min?`, `price_max?`, `option_value_ids[]?`, `sort` (`relevance` \| `price_asc` \| `price_desc` \| `newest` \| `rating`), `page_size` 1–48 (0 = 24), `page_token` → products with min price, rating, first image, and `next_page_token` (empty on the last page; no total). Keyset-paged (§6.2, [HLD-ADR-024](../high-level-design/adr/HLD-ADR-024-cursor-pagination.md)) |
 | `GetProduct` | Public | `slug` or `id` → product, SKUs (active, visible), options, images, specs, rating, launch info; for a physical product also `warranty_plans[]`: each eligible plan whose product is visible and whose SKU is active, with plan `product_id`, `name`, `coverage_months`, `sku_id`, `price_cents` |
-| `ListReviews` | Public | `product_id`, `page` → visible reviews, newest first |
+| `ListReviews` | Public | `product_id`, `page_size` 1–50 (0 = 20), `page_token` → visible reviews, newest first by `(created_at DESC, id DESC)`, and `next_page_token`; no total |
 | `UpsertMyReview` / `DeleteMyReview` | Customer | `product_id`, `rating`, `text?`, `version?`. `UpsertMyReview` without `version` = create; if the customer already has a review on that product → `CONCURRENCY_CONFLICT`. With `version` = edit with optimistic locking: no review → `NOT_FOUND`; stale version → `CONCURRENCY_CONFLICT`; identical rating and text → success, nothing written (version, aggregates and cache unchanged). |
 | `GetPricing` | order | `sku_ids[]` → per SKU: `price_cents`, `name`, `product_id`, `category_id`, `kind`, `serialized`, `buyable`, `launch {launch_id, stage}?`, plans: `eligible_product_ids`, `coverage_months` |
 | `GetSku` | launch | `sku_id` → `product_id`, `status`, `active`, `launch_id`; unknown SKU → `NOT_FOUND` |
 | `LockSkuForStock` | inventory | `sku_id` → `product_id`, `serialized` (sets `serialized_locked`); unknown SKU → `NOT_FOUND` |
 | Admin: `Create/UpdateCategory`, `Create/UpdateProduct`, `SetOptions`, `Create/UpdateSku`, `SetSkuPrice`, `SetSkuActive`, `SetPlanEligibility`, `PublishProduct`, `ArchiveProduct`, `ReactivateProduct`, `CreateImageUpload`, `ConfirmImage`, `ReorderImages`, `DeleteImage` | Catalog manager, Admin | optimistic `version` on updates |
 | `HideReview` / `UnhideReview` | Support, Admin | `review_id`, `reason` |
-| `AdminListProducts` | Catalog manager, Admin | any status; filters `status?`, `category_id?`, `q?` (name/slug/SKU code contains, case-insensitive); paged (`page`, `page_size ≤ 100`), newest-updated first. Cached (§6.3). |
+| `AdminListProducts` | Catalog manager, Admin | any status; filters `status?`, `category_id?`, `q?` (name/slug/SKU code contains, case-insensitive); keyset-paged (`page_size` 1–100, 0 = 50; `page_token`; `next_page_token`; no total), newest-updated first by `(updated_at DESC, id ASC)`; a product edited while a client pages may be skipped or shown once more ([HLD-ADR-024](../high-level-design/adr/HLD-ADR-024-cursor-pagination.md)). Cached (§6.3). |
 | `AdminGetProduct` | Catalog manager, Admin | `id` → everything, including Markdown source, inactive SKUs, images in both statuses, plan eligibility, `serialized_locked`, `version`. Cached (§6.3). |
-| `AdminListReviews` | Support, Admin | filters `product_id?`, `status?`; paged; newest first; includes `hidden_by`, `hidden_reason`. Cached (§6.3). |
+| `AdminListReviews` | Support, Admin | filters `product_id?`, `status?`; keyset-paged (`page_size` 1–100, 0 = 50; `page_token`; `next_page_token`; no total); newest first by `(created_at DESC, id DESC)`; includes `hidden_by`, `hidden_reason`. Cached (§6.3). |
 
 ### 5.2 Messages
 
@@ -203,7 +205,20 @@ Warranty plans have no public page: a public `GetProduct` (id or slug) of a plan
 - Filters: category (a top-level category includes its sub-categories); price on `min_price_cents`; option values of the same option type are ORed, different types ANDed, all on the same active SKU (storage {256, 512} + color {Black} matches a product with an active SKU that is (256 or 512) and Black).
 - Warranty plans are excluded from search results and category listings.
 - Sorts: relevance, `min_price_cents` asc/desc, `published_at` desc, rating (`rating_sum / rating_count` desc, then count desc; products without reviews last).
-- Only visible products (§6.1). Offset pagination (catalog size is a few hundred products).
+- Only visible products (§6.1).
+- **Keyset pagination** ([HLD-ADR-024](../high-level-design/adr/HLD-ADR-024-cursor-pagination.md)): `page_size` 1–48 (0 = 24) and `page_token`; the response has `next_page_token` and no total (no count query). The token tag is `search:<sort>` (the sort after defaulting to `relevance`), so a token made under another sort, one made for another list, or an unreadable one → `VALIDATION_FAILED` on `page_token`, before the cache is read. A page reads `page_size + 1` rows; if it gets them, the token carries the last returned row's values. Every `ORDER BY` ends in `p.id ASC`, and values travel as parameters.
+
+| Sort | `ORDER BY` | Token values | Index |
+|---|---|---|---|
+| `price_asc` | `min_price_cents ASC NULLS LAST` | `min_price_cents` (nullable), `id` | `ix_products_search_price_asc` |
+| `price_desc` | `min_price_cents DESC NULLS LAST` | same | `ix_products_search_price_desc` |
+| `newest`; `relevance` without `q` | `published_at DESC NULLS LAST` | `published_at` (nullable), `id` | `ix_products_search_newest` |
+| `rating` | `rating_sum::numeric / NULLIF(rating_count, 0) DESC NULLS LAST, rating_count DESC` | `rating_sum`, `rating_count`, `id` (the ratio is recomputed from the integers, so it compares exactly) | none |
+| `relevance` with `q` | `ts_rank_cd(search_vector, tsquery) DESC, published_at DESC NULLS LAST` | rank (`real`), `published_at` (nullable), `id` | none |
+
+- **Seek on an indexed sort** (`price_asc`, `price_desc`, `newest`, `relevance` without `q`), with sort key `k` and last row `(v, x)`: a non-null token runs query A, `k >= v AND (k > v OR p.id > x)` (`<=` and `<` for `DESC`), which the index serves. If A returns fewer than `page_size + 1` rows, query B (`k IS NULL`) fills the rest, since nulls sort last. A null token runs `k IS NULL AND p.id > x`. The row set is the same as one predicate with `OR k IS NULL`, but the planner can seek on the bounded form.
+- **Seek on `rating` and `relevance` with `q`:** no index orders them, so the page uses one predicate over the whole `ORDER BY`: each key beyond the last row's, or equal with the next key beyond, or null (for nullable keys), ending in `p.id > x`. They still rank every match; the gain is only the rows not returned.
+- A `relevance` token has 3 values with `q` and 2 without (it sorts as `newest`); one reused after `q` is added or removed has the wrong count → `VALIDATION_FAILED` on `page_token`.
 
 ### 6.3 Cache (cache-aside, delete on write)
 
@@ -217,6 +232,7 @@ Shared helper and rules: [00-reliability §7.8](00-reliability.md#78-read-cache-
 | `reviews:{productId}` | hash, field = SHA-256 of the `ListReviews` request: one page, for anonymous and staff callers | 10 min from the hash's creation |
 | `reviews:{productId}:customer` | hash, field = `{accountId}:{SHA-256 of the request}`: one page for a customer (it carries `my_review`) | 60 s from the hash's creation |
 
+- **Paged reads:** the hashed request (and so the field or key) holds `page_size` and `page_token`; an empty token is the first page, and every page is its own field. A catalog write still retires every cached page ([HLD-ADR-024](../high-level-design/adr/HLD-ADR-024-cursor-pagination.md)).
 - **Read:** `GET` key → hit: return; miss: load from Postgres, `SET` with the TTL above. `NOT_FOUND` (an unknown or hidden product) is never cached. `catalog_read_seconds` (§10) is tagged `list_reviews`, `admin_list_products`, `admin_get_product` and `admin_list_reviews` for these reads, besides `list_categories`, `search_products` and `get_product`; only those three feed `catalog_cache_hit_ratio`.
 - **Write** (after commit): `DEL product:{id}`, `DEL admin:product:{id}`, `DEL reviews:{id}` and `DEL reviews:{id}:customer` for each affected product; when any product is affected, `DEL admin:products` and `DEL admin:reviews` (every page); `DEL categories` for category changes; `INCR catalog:version` for anything affecting listings (price, status, rating, images, options, launch stage). Search keys include the version, so old pages simply stop being read and expire.
 - **Writers that mark a product:** every product, SKU, option, image (including `CreateImageUpload`, whose pending image shows in the staff view) and plan-eligibility write; review create, edit, delete, hide and unhide (a hidden or text-only edit changes no rating but changes the review lists); rating changes; the launch-stage consumer; the account-deleted consumer (the products of the reviews it anonymises).

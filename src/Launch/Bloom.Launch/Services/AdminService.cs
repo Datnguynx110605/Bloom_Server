@@ -1,5 +1,3 @@
-using System.Buffers.Text;
-using System.Text;
 using Bloom.Catalog.Contracts;
 using Bloom.Launch.Context;
 using Bloom.Launch.Data;
@@ -10,6 +8,7 @@ using Bloom.Launch.WaitingRoom;
 using Bloom.Shared.Caching;
 using Bloom.Shared.Concurrency;
 using Bloom.Shared.Messaging;
+using Bloom.Shared.Paging;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
@@ -71,11 +70,11 @@ public sealed class AdminService(
         return await reads.GetOrLoadFieldAsync("admin_list_launches", RedisKeys.AdminLaunches, $"{size}|{request.PageToken}", AdminListLaunchesResponse.Parser, ReadCache.Shared, async () =>
         {
             var rows = db.Launches.AsNoTracking();
-            if (after is var (at, id)) rows = rows.Where(l => l.CreatedAt < at || (l.CreatedAt == at && l.Id.CompareTo(id) < 0));
+            if (after is var (lastAt, lastId)) rows = rows.Where(l => l.CreatedAt <= lastAt && (l.CreatedAt < lastAt || l.Id.CompareTo(lastId) < 0)); // leading bound first so the index is sought
             var page = await rows.OrderByDescending(l => l.CreatedAt).ThenByDescending(l => l.Id).Take(size + 1)
                 .Select(AdminLaunchRow.Select).ToListAsync(context.CancellationToken);
             var response = new AdminListLaunchesResponse { Launches = { page.Take(size).Select(Views.Admin) } };
-            if (page.Count > size) response.NextPageToken = WritePageToken(page[size - 1]);
+            if (page.Count > size) response.NextPageToken = PageToken.Encode("launches", page[size - 1].CreatedAt, page[size - 1].Id);
             return response;
         });
     }
@@ -350,18 +349,9 @@ public sealed class AdminService(
         }
     }
 
-    private static string WritePageToken(AdminLaunchRow last) =>
-        Base64Url.EncodeToString(Encoding.UTF8.GetBytes($"{last.CreatedAt.UtcTicks}|{last.Id}"));
-
     private static (DateTimeOffset At, Guid Id) ReadPageToken(string token)
     {
-        try
-        {
-            var parts = Encoding.UTF8.GetString(Base64Url.DecodeFromChars(token)).Split('|');
-            if (parts.Length == 2 && long.TryParse(parts[0], out var ticks) && ticks >= 0 && ticks <= DateTime.MaxValue.Ticks && Guid.TryParse(parts[1], out var id))
-                return (new DateTimeOffset(ticks, TimeSpan.Zero), id);
-        }
-        catch (FormatException) { }
-        throw LaunchErrors.Validation("page_token", "The page token is not valid.");
+        try { return PageToken.Decode<DateTimeOffset, Guid>(token, "launches"); }
+        catch (InvalidPageTokenException) { throw LaunchErrors.Validation("page_token", PageToken.InvalidMessage); }
     }
 }

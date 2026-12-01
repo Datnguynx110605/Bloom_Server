@@ -202,8 +202,15 @@ public class CouponTests(Containers containers)
             Assert.Equal(["CCC-3", "AAA-1"], Codes(await onlyActive.OkJsonAsync()));
         using (var onlyInactive = await t.SendAsync(HttpMethod.Get, "/api/admin/coupons?active=false", caller: staff))
             Assert.Equal(["BBB-2"], Codes(await onlyInactive.OkJsonAsync()));
-        using (var page = await t.SendAsync(HttpMethod.Get, "/api/admin/coupons?page=2&pageSize=2", caller: staff))
-            Assert.Equal(["AAA-1"], Codes(await page.OkJsonAsync()));
+        string token;
+        using (var first = await t.SendAsync(HttpMethod.Get, "/api/admin/coupons?pageSize=2", caller: staff))
+        {
+            var page = await first.OkJsonAsync();
+            Assert.Equal(["CCC-3", "BBB-2"], Codes(page));
+            token = page.GetProperty("nextPageToken").GetString()!;
+        }
+        using (var second = await t.SendAsync(HttpMethod.Get, $"/api/admin/coupons?pageSize=2&pageToken={Uri.EscapeDataString(token)}", caller: staff))
+            Assert.Equal(["AAA-1"], Codes(await second.OkJsonAsync()));
         using (var bad = await t.SendAsync(HttpMethod.Get, "/api/admin/coupons?pageSize=101", caller: staff))
             await bad.ExpectValidationAsync("page_size");
     }

@@ -6,6 +6,7 @@ using Bloom.Order.Domain;
 using Bloom.Order.Errors;
 using Bloom.Shared.Caching;
 using Bloom.Shared.Concurrency;
+using Bloom.Shared.Paging;
 using Bloom.Shared.Persistence;
 using Google.Protobuf.Collections;
 using Google.Protobuf.WellKnownTypes;
@@ -30,16 +31,20 @@ public sealed partial class StaffService(OrderDbContext db, ConcurrentUpdates co
     public override async Task<ListCouponsResponse> ListCoupons(ListCouponsRequest request, ServerCallContext context)
     {
         Caller.From(context).RequireStaff(Caller.CouponEditors);
-        var (skip, take) = Inputs.Paging(request.Page, request.PageSize);
+        var size = Inputs.PageSize(request.PageSize);
+        var after = Inputs.After(request.PageToken, "coupons");
         var ct = context.CancellationToken;
 
         var query = db.Coupons.AsNoTracking();
         if (request.HasActive) query = query.Where(c => c.Active == request.Active);
-        var rows = await query.OrderByDescending(c => c.CreatedAt).ThenByDescending(c => c.Id).Skip(skip).Take(take).Select(CouponRow.Select).ToListAsync(ct);
+        if (after is var (at, id)) query = query.Where(c => c.CreatedAt <= at && (c.CreatedAt < at || c.Id.CompareTo(id) < 0)); // leading bound first so the index is sought
+        var page = await query.OrderByDescending(c => c.CreatedAt).ThenByDescending(c => c.Id).Take(size + 1).Select(CouponRow.Select).ToListAsync(ct);
+        var rows = page.Take(size).ToList();
         var ids = rows.Select(c => c.Id).ToList();
         var items = (await db.CouponScopeItems.AsNoTracking().Where(i => ids.Contains(i.CouponId)).ToListAsync(ct)).ToLookup(i => i.CouponId);
         var response = new ListCouponsResponse();
         response.Items.AddRange(rows.Select(c => Views.CouponView(c, items[c.Id])));
+        if (page.Count > size) response.NextPageToken = PageToken.Encode("coupons", rows[^1].CreatedAt, rows[^1].Id);
         return response;
     }
 

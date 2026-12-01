@@ -4,10 +4,10 @@ namespace Bloom.Fulfillment.Caching;
 
 public static class CacheKeys
 {
-    /// <summary>Hash: one field per page (<c>{skip}:{take}</c>).</summary>
+    /// <summary>Hash: one field per page (<c>{size}:{page_token}</c>).</summary>
     public static string MyReturns(Guid accountId) => $"returns:{accountId:D}";
 
-    /// <summary>Hash: one field per status filter and page (<c>{status}:{skip}:{take}</c>, empty status for none).</summary>
+    /// <summary>Hash: one field per status filter and page (<c>{status}:{size}:{page_token}</c>, empty status for none).</summary>
     public const string Returns = "returns";
 
     /// <summary>Hash: same field shape as <see cref="Returns"/>.</summary>

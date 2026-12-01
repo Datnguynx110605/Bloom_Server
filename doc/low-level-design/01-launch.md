@@ -140,7 +140,7 @@ Keys are held only by `launch` (Sealed Secret). On rotation, the old key stays v
 |---|---|---|---|
 | `GetLaunch` | Anyone | `launch_id` → public launch info, stage, waiting-room state; `NOT_FOUND` for a draft or unknown launch | Public |
 | `AdminGetLaunch` | Catalog manager, Admin | `launch_id` → the admin view of §4 | Staff role |
-| `AdminListLaunches` | Catalog manager, Admin | page → the admin view of §4 for each launch | Staff role |
+| `AdminListLaunches` | Catalog manager, Admin | `page_size` 1–100 (0 = 20), `page_token` → the admin view of §4 for each launch, newest first by `(created_at DESC, id DESC)`, and `next_page_token` (empty on the last page). The token is the shared `PageToken` codec with tag `launches` ([00-reliability §3](00-reliability.md#3-component-structure), [HLD-ADR-024](../high-level-design/adr/HLD-ADR-024-cursor-pagination.md)); an unreadable token or one from another list → `VALIDATION_FAILED` on `page_token` | Staff role |
 | `JoinWaitingRoom` | Customer | `launch_id` → `WaitingRoomStatus` | Customer (every customer email is verified at sign-up, so LCH-R06 holds by construction) |
 | `GetWaitingRoomStatus` | Customer | `launch_id` → `WaitingRoomStatus` | Customer |
 | `HoldAllocation` | order | `order_id`, `pass_token`, `lines[{sku_id, quantity}]` → `hold_id`, `lines` | Service identity + forwarded customer context |

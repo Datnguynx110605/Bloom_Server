@@ -15,10 +15,11 @@ public sealed class CustomerService(OrderDbContext db, Cancellations cancellatio
     public override async Task<ListOrdersResponse> ListMyOrders(ListMyOrdersRequest request, ServerCallContext context)
     {
         var caller = Caller.From(context).RequireCustomer();
-        var (skip, take) = Inputs.Paging(request.Page, request.PageSize);
+        var size = Inputs.PageSize(request.PageSize);
+        var after = Inputs.After(request.PageToken, Views.MyOrdersTag); // a bad token fails before the cache
         var ct = context.CancellationToken;
-        return await reads.GetOrLoadFieldAsync("list_my_orders", CacheKeys.Orders(caller.UserId), $"{Math.Max(request.Page, 1)}:{take}", ListOrdersResponse.Parser, ReadCache.PerUser,
-            () => Views.OrderPageAsync(Views.OwnOrders(db, caller.UserId), skip, take, ct));
+        return await reads.GetOrLoadFieldAsync("list_my_orders", CacheKeys.Orders(caller.UserId), $"{size}:{request.PageToken}", ListOrdersResponse.Parser, ReadCache.PerUser,
+            () => Views.OrderPageAsync(Views.OwnOrders(db, caller.UserId), after, size, Views.MyOrdersTag, ct));
     }
 
     public override async Task<Api.Order> GetOrder(GetOrderRequest request, ServerCallContext context)

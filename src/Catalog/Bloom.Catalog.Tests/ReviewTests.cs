@@ -211,7 +211,6 @@ public class ReviewTests(Containers containers)
         Assert.Equal(3, page.GetProperty("ratingAverage").GetDouble());
         Assert.Equal(1, page.GetProperty("ratingCount").GetInt32());
         var list = await (await ListAsync(t, product.Id)).OkJsonAsync();
-        Assert.Equal(1, list.GetProperty("total").GetInt32());
         Assert.Equal(3, list.GetProperty("reviews").EnumerateArray().Single().GetProperty("rating").GetInt32());
 
         var shown = await (await ModerateAsync(t, "unhide", five.Id, "appeal accepted")).OkJsonAsync();
@@ -312,9 +311,8 @@ public class ReviewTests(Containers containers)
         }
 
         var one = await (await ListAsync(t, product.Id)).OkJsonAsync();
-        var two = await (await ListAsync(t, product.Id, "?page=2")).OkJsonAsync();
+        var two = await (await ListAsync(t, product.Id, $"?pageToken={Uri.EscapeDataString(one.GetProperty("nextPageToken").GetString()!)}")).OkJsonAsync();
 
-        Assert.Equal(25, one.GetProperty("total").GetInt32());
         Assert.Equal(20, one.GetProperty("reviews").GetArrayLength());
         Assert.Equal(5, two.GetProperty("reviews").GetArrayLength());
         var created = one.GetProperty("reviews").EnumerateArray().Concat(two.GetProperty("reviews").EnumerateArray())
@@ -322,7 +320,7 @@ public class ReviewTests(Containers containers)
         Assert.Equal(created.OrderByDescending(c => c), created);
         Assert.Equal(25, created.Distinct().Count());
         Assert.False(one.TryGetProperty("myReview", out _));
-        Assert.Equal(0, (await (await ListAsync(t, product.Id, "?page=3")).OkJsonAsync()).GetProperty("reviews").GetArrayLength());
+        Assert.Equal("", two.GetProperty("nextPageToken").GetString()); // the last page has none
     }
 
     [Fact]
@@ -338,7 +336,6 @@ public class ReviewTests(Containers containers)
         var anonymous = await (await ListAsync(t, product.Id)).OkJsonAsync();
         var staff = await (await ListAsync(t, product.Id, caller: Support)).OkJsonAsync();
 
-        Assert.Equal(0, own.GetProperty("total").GetInt32());
         Assert.Equal(0, own.GetProperty("reviews").GetArrayLength());
         Assert.Equal("2", own.GetProperty("myReview").GetProperty("version").GetString());
         Assert.Equal("mine", own.GetProperty("myReview").GetProperty("text").GetString());
@@ -379,7 +376,7 @@ public class ReviewTests(Containers containers)
         var hidden = await (await t.SendAsync(HttpMethod.Get, $"{Admin}/reviews?status=hidden", caller: Support)).OkJsonAsync();
         var ofB = await (await t.SendAsync(HttpMethod.Get, $"{Admin}/reviews?productId={b.Id}", caller: TestCaller.Staff("admin"))).OkJsonAsync();
 
-        Assert.Equal(2, all.GetProperty("total").GetInt32());
+        Assert.Equal(2, all.GetProperty("items").GetArrayLength());
         var item = hidden.GetProperty("items").EnumerateArray().Single();
         Assert.Equal(first.Id.ToString(), item.GetProperty("id").GetString());
         Assert.Equal(first.AccountId.ToString(), item.GetProperty("accountId").GetString());

@@ -10,6 +10,7 @@ using Bloom.Shared.Caching;
 using Bloom.Shared.Concurrency;
 using Bloom.Shared.Idempotency;
 using Bloom.Shared.Messaging;
+using Bloom.Shared.Paging;
 using Bloom.Shared.Persistence;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
@@ -27,16 +28,21 @@ public sealed partial class WarehouseService(
     public override async Task<ListPackTasksResponse> ListPackTasks(ListPackTasksRequest request, ServerCallContext context)
     {
         Caller.From(context).RequireStaff(Caller.Packers);
-        var (skip, take) = Inputs.Paging(request.Page, request.PageSize);
+        var size = Inputs.PageSize(request.PageSize);
+        var after = Inputs.After(request.PageToken, "pack_tasks"); // a bad token fails before the cache
         if (request.HasStatus && !TaskStatuses.All.Contains(request.Status)) throw FulfillmentErrors.Validation("status", "Not a pack task status.");
 
         var ct = context.CancellationToken;
-        return await reads.GetOrLoadFieldAsync("list_pack_tasks", CacheKeys.PackTasks, $"{(request.HasStatus ? request.Status : "")}:{skip}:{take}", ListPackTasksResponse.Parser, ReadCache.Shared, async () =>
+        return await reads.GetOrLoadFieldAsync("list_pack_tasks", CacheKeys.PackTasks, $"{(request.HasStatus ? request.Status : "")}:{size}:{request.PageToken}", ListPackTasksResponse.Parser, ReadCache.Shared, async () =>
         {
             var tasks = db.PackTasks.AsNoTracking().Where(p => !p.CancelledBeforeArrival);
             if (request.HasStatus) tasks = tasks.Where(p => p.Status == request.Status);
-            var page = await tasks.OrderBy(p => p.CreatedAt).ThenBy(p => p.Id).Skip(skip).Take(take).Select(PackTaskRow.Select).ToListAsync(ct);
-            return new ListPackTasksResponse { Items = { await Views.PackTasksAsync(db, page, ct) } };
+            // The leading bound comes first so the index is sought, not scanned past the skipped rows.
+            if (after is var (at, id)) tasks = tasks.Where(p => p.CreatedAt >= at && (p.CreatedAt > at || p.Id.CompareTo(id) > 0));
+            var rows = await tasks.OrderBy(p => p.CreatedAt).ThenBy(p => p.Id).Take(size + 1).Select(PackTaskRow.Select).ToListAsync(ct);
+            var response = new ListPackTasksResponse { Items = { await Views.PackTasksAsync(db, [.. rows.Take(size)], ct) } };
+            if (rows.Count > size) response.NextPageToken = PageToken.Encode("pack_tasks", rows[size - 1].CreatedAt, rows[size - 1].Id);
+            return response;
         });
     }
 

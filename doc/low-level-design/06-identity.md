@@ -173,7 +173,7 @@ Writes inside a transaction queue the delete for after its commit; `ConfirmEmail
 | `DeleteAccount` | Customer, re-auth | §6.8 |
 | `AcceptStaffInvitation` | Invitee | invite token, name, password, TOTP enrolment (secret + first code) → tokens |
 | `InviteStaff` / `ListStaff` / `ChangeStaffRole` / `DeactivateStaff` / `ReactivateStaff` / `ResetStaffMfa` | Admin | |
-| `QueryAuditLog` | Admin | filters: time range, actor, service, action, target; paged |
+| `QueryAuditLog` | Admin | filters: time range, actor, service, action, target; keyset-paged by `(occurred_at DESC, id DESC)`: `page_size` 1–200 (0 = 50), `page_token` → `next_page_token` (empty on the last page). The token is the shared `PageToken` codec with tag `audit` ([00-reliability §3](00-reliability.md#3-component-structure), [HLD-ADR-024](../high-level-design/adr/HLD-ADR-024-cursor-pagination.md)); an unreadable token or one from another list → `VALIDATION_FAILED` on `page_token` |
 | `GET /.well-known/jwks.json` | gateway (internal) | |
 
 ### 5.2 Messages
@@ -331,7 +331,7 @@ Every staff management action is written directly to `audit_log` (same database)
 
 ### 6.10 Audit consumer
 
-Inbox transaction: insert `audit_log` with `id = messageId` (`ON CONFLICT DO NOTHING`). `QueryAuditLog` reads it with filters and keyset pagination by `(occurred_at, id)`.
+Inbox transaction: insert `audit_log` with `id = messageId` (`ON CONFLICT DO NOTHING`). `QueryAuditLog` reads it with filters and keyset pagination by `(occurred_at, id)` (the shared `PageToken` codec, [HLD-ADR-024](../high-level-design/adr/HLD-ADR-024-cursor-pagination.md)).
 
 ## 7. Concurrency and consistency
 

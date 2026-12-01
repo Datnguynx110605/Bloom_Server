@@ -62,6 +62,8 @@
 | `version` | `bigint` | |
 | `created_at`, `updated_at` | `timestamptz` | |
 
+Indexes: `ref_id` unique; `order_id`; `(status, created_at, id) WHERE NOT cancelled_before_arrival` `ix_pack_tasks_status_created_id` and `(created_at, id) WHERE NOT cancelled_before_arrival` `ix_pack_tasks_created_id` (`ListPackTasks` with and without a status, [HLD-ADR-024](../high-level-design/adr/HLD-ADR-024-cursor-pagination.md)).
+
 **`pack_task_lines`** — PK `(task_id, line_no)`: `kind`, `sku_id`, `product_id`, `serialized`, `quantity`, `parent_line_no`, `coverage_months`.
 **`pack_task_serials`** — PK `(task_id, serial)`: `line_no`, `seq` (scan order), `scanned_at`.
 
@@ -104,7 +106,7 @@ Every shipment takes its address from the order's `kind = order` pack task.
 
 ### 4.3 Returns and failures
 
-**`return_requests`**: `id`, `order_id`, `account_id`, `status` (`requested` \| `label_issued` \| `in_transit` \| `received` \| `inspected` \| `decided` \| `expired`), `expires_at` (request + 14 days, RET-R15), `return_shipment_id`, `version`, timestamps.
+**`return_requests`**: `id`, `order_id`, `account_id`, `status` (`requested` \| `label_issued` \| `in_transit` \| `received` \| `inspected` \| `decided` \| `expired`), `expires_at` (request + 14 days, RET-R15), `return_shipment_id`, `version`, timestamps. Indexes for the lists: `(account_id, created_at)` (`ListMyReturns`); `(status, created_at, id)` `ix_return_requests_status_created_id` and `(created_at, id)` `ix_return_requests_created_id` (`ListReturns` with and without a status, [HLD-ADR-024](../high-level-design/adr/HLD-ADR-024-cursor-pagination.md)).
 
 **`return_units`** — PK `(return_id, unit_no)`
 
@@ -118,7 +120,7 @@ Every shipment takes its address from the order's `kind = order` pack task.
 | `refund_cents` | price + tax for this unit |
 | `refund_tax_cents` | tax part (RET-R14) |
 
-**`delivery_failures`**: `shipment_id` (PK), `kind` (`returned_to_sender` \| `lost`), `status` (`possibly_lost` \| `confirmed` \| `resolved_refund` \| `resolved_reship` \| `dismissed`), `rts_outcomes` (jsonb per unit: `sealed` \| `failed`), `reship_id`, `previous_status` (the shipment's status before it was flagged), `dismissed_at`, `decided_by`, timestamps. A re-flag of the same shipment reuses the row.
+**`delivery_failures`**: `shipment_id` (PK), `kind` (`returned_to_sender` \| `lost`), `status` (`possibly_lost` \| `confirmed` \| `resolved_refund` \| `resolved_reship` \| `dismissed`), `rts_outcomes` (jsonb per unit: `sealed` \| `failed`), `reship_id`, `previous_status` (the shipment's status before it was flagged), `dismissed_at`, `decided_by`, timestamps. A re-flag of the same shipment reuses the row. Indexes: `(status, created_at, shipment_id)` `ix_delivery_failures_status_created_shipment` and `(created_at, shipment_id)` `ix_delivery_failures_created_shipment` (`ListDeliveryFailures` with and without a status, [HLD-ADR-024](../high-level-design/adr/HLD-ADR-024-cursor-pagination.md)).
 
 **`fulfillment_sagas`** — PK `(ref_id, type)`: `type` = `return_refund` \| `delivery_failure`; `pending_steps` (`refund`); `refund_id` (unique); `refund_lines` (jsonb: that refund's per-line amounts); `refunded_shipping` (bool: true if that refund set `shipping_refunded`); `started_at`, `completed_at`.
 
@@ -139,7 +141,7 @@ Every shipment takes its address from the order's `kind = order` pack task.
 
 ### 4.5 Redis (fulfillment's own instance, read cache)
 
-A cache only: Postgres stays the source of truth, and Redis down means a Postgres read. `Fulfillment:Redis` is required in API and worker mode, because consumers, the label worker, the webhook and the sweeps delete keys. Shared rules ([00-reliability §7.8](00-reliability.md#78-read-cache-hld-adr-023), [HLD-ADR-023](../high-level-design/adr/HLD-ADR-023-cache-aside-read-caches.md)). Every hash field below is the canonical request: `{skip}:{take}` for `ListMyReturns`, `{status}:{skip}:{take}` for the staff lists (empty status for none).
+A cache only: Postgres stays the source of truth, and Redis down means a Postgres read. `Fulfillment:Redis` is required in API and worker mode, because consumers, the label worker, the webhook and the sweeps delete keys. Shared rules ([00-reliability §7.8](00-reliability.md#78-read-cache-hld-adr-023), [HLD-ADR-023](../high-level-design/adr/HLD-ADR-023-cache-aside-read-caches.md)). Every hash field below is the canonical request: `{size}:{page_token}` for `ListMyReturns`, `{status}:{size}:{page_token}` for the staff lists (empty status for none, empty token for the first page).
 
 | Key | Content | TTL | Deleted by |
 |---|---|---|---|
@@ -170,7 +172,7 @@ A cache only: Postgres stays the source of truth, and Redis down means a Postgre
 | `HandOver` | Warehouse | `tracking_number` or `shipment_id` → shipment |
 | `CancelPackTask` | order | `order_id`, `by` = `customer` \| `support` → `ok` |
 | `RequestReturn` | Customer | **`Idempotency-Key` required** (product and plan-only), single-transaction form ([00-reliability §7.4](00-reliability.md)). `order_id`, `units[{line_no, quantity}]` → return request |
-| `ListMyReturns` | Customer | → returns |
+| `ListMyReturns` | Customer | `page_size` 1–100 (default 50), `page_token` → returns, newest first by `(created_at DESC, id DESC)`, and `next_page_token` (empty on the last page). Keyset-paged ([HLD-ADR-024](../high-level-design/adr/HLD-ADR-024-cursor-pagination.md)); `VALIDATION_FAILED` on `page_size` or `page_token` |
 | `ReceiveReturn` | Warehouse | `return_id` → return |
 | `RecordInspection` | Warehouse | `return_id`, `units[{unit_no, received_serial?, result, notes}]` → return |
 | `DecideReturn` | Support, Admin | **`Idempotency-Key` required.** `return_id`, `units[{unit_no, decision, partial_cents?}]` → refund summary |
@@ -178,9 +180,9 @@ A cache only: Postgres stays the source of truth, and Redis down means a Postgre
 | `ConfirmLost` | Support, Admin | **`Idempotency-Key` required.** `shipment_id`, `resolution` = `refund` \| `reship` → failure |
 | `DismissPossiblyLost` | Support, Admin | `shipment_id` → failure |
 | `GetCoverage` | Customer (own), Support, Admin | `serial` → coverage (`status` includes `expired`, derived at read: §4.4) |
-| `ListPackTasks` | Warehouse | → pack tasks (§4.1) |
-| `ListReturns` | Warehouse | → returns (§4.3) |
-| `ListDeliveryFailures` | Support, Admin | → delivery failures (§4.3) |
+| `ListPackTasks` | Warehouse | `status?`, `page_size`, `page_token` as `ListMyReturns` → pack tasks (§4.1) without cancellation markers, oldest first by `(created_at ASC, id ASC)`, and `next_page_token` |
+| `ListReturns` | Warehouse | `status?`, `page_size`, `page_token` as `ListMyReturns` → returns (§4.3), oldest first by `(created_at ASC, id ASC)`, and `next_page_token` |
+| `ListDeliveryFailures` | Support, Admin | `status?`, `page_size`, `page_token` as `ListMyReturns` → delivery failures (§4.3), oldest first by `(created_at ASC, shipment_id ASC)`, and `next_page_token` |
 | `POST /webhooks/shippo/{secret}` | Shippo (gateway public route) | Tracking event → `200` |
 
 ### 5.2 Outgoing calls

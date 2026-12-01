@@ -170,6 +170,29 @@ public class SchemaTests(Containers containers)
     }
 
     [Fact]
+    public async Task Cursor_paging_indexes_exist()
+    {
+        await using var t = await TestCatalog.StartAsync(containers);
+        await using var db = t.NewDb();
+
+        var defs = await db.Database.SqlQuery<string>($"SELECT indexdef AS \"Value\" FROM pg_indexes WHERE indexname LIKE ANY (ARRAY['ix\\_reviews\\_%created\\_id', 'ix\\_products\\_updated%', 'ix\\_products\\_search\\_%']) AND indexname <> 'ix_products_search_vector' ORDER BY indexname").ToListAsync(Ct);
+
+        const string where = " WHERE ((kind = 'physical'::text) AND ((launch_stage = ANY (ARRAY['announced'::text, 'preorder_open'::text])) OR ((COALESCE(launch_stage, 'released'::text) = 'released'::text) AND (status = 'active'::text))))";
+        Assert.Equal(
+        [
+            "CREATE INDEX ix_products_search_newest ON public.products USING btree (published_at DESC NULLS LAST, id)" + where,
+            "CREATE INDEX ix_products_search_price_asc ON public.products USING btree (min_price_cents, id)" + where,
+            "CREATE INDEX ix_products_search_price_desc ON public.products USING btree (min_price_cents DESC NULLS LAST, id)" + where,
+            "CREATE INDEX ix_products_updated_desc_id ON public.products USING btree (updated_at DESC, id)",
+            "CREATE INDEX ix_reviews_created_id ON public.reviews USING btree (created_at, id)",
+            "CREATE INDEX ix_reviews_status_created_id ON public.reviews USING btree (status, created_at, id)",
+        ], defs);
+        // The single-column indexes the search keyset indexes replace (spec B1).
+        Assert.DoesNotContain(await db.Database.SqlQuery<string>($"SELECT indexname AS \"Value\" FROM pg_indexes WHERE schemaname = 'public'").ToListAsync(Ct),
+            n => n is "ix_products_min_price_cents" or "ix_products_published_at");
+    }
+
+    [Fact]
     public async Task Lld_indexes_exist()
     {
         await using var t = await TestCatalog.StartAsync(containers);
@@ -181,8 +204,6 @@ public class SchemaTests(Containers containers)
         [
             ("products", "USING gin (search_vector)"),
             ("products", "(category_id, status)"),
-            ("products", "(min_price_cents)"),
-            ("products", "(published_at)"),
             ("reviews", "(product_id, created_at)"),
             ("reviews", "(product_id, account_id) WHERE (account_id IS NOT NULL)"),
         ];

@@ -369,7 +369,12 @@ public class PackingTests(Containers containers)
         Assert.Equal(ids.Select(i => i.ToString()), await ListAsync(""));
         Assert.Equal([ids[0].ToString(), ids[2].ToString()], await ListAsync("?status=pending"));
         Assert.Equal([ids[1].ToString()], await ListAsync("?status=packing"));
-        Assert.Equal([ids[2].ToString()], await ListAsync("?status=pending&pageSize=1&page=2"));
+        using (var first = await t.SendAsync(HttpMethod.Get, Tasks("?status=pending&pageSize=1"), caller: Warehouse))
+        {
+            var body = await first.OkJsonAsync();
+            Assert.Equal([ids[0].ToString()], body.GetProperty("items").EnumerateArray().Select(i => i.GetProperty("id").GetString()));
+            Assert.Equal([ids[2].ToString()], await ListAsync($"?status=pending&pageSize=1&pageToken={Uri.EscapeDataString(body.GetProperty("nextPageToken").GetString()!)}"));
+        }
         Assert.Empty(await ListAsync("?status=cancelled"));
         using var bad = await t.SendAsync(HttpMethod.Get, Tasks("?status=nope"), caller: Warehouse);
         await bad.ExpectValidationAsync("status");

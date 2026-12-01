@@ -1,5 +1,3 @@
-using System.Buffers.Text;
-using System.Text;
 using Bloom.Identity.Audit;
 using Bloom.Identity.Caching;
 using Bloom.Identity.Contracts;
@@ -12,6 +10,7 @@ using Bloom.Identity.Validation;
 using Bloom.Identity.V1;
 using Bloom.Shared.Caching;
 using Bloom.Shared.Messaging;
+using Bloom.Shared.Paging;
 using Bloom.Shared.Persistence;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
@@ -154,6 +153,7 @@ public sealed class AdminService(
         TrustedCaller.From(context).RequireAdmin();
         if (request.PageSize is < 0 or > MaxPageSize) throw IdentityErrors.Validation("page_size", $"Use a page size from 1 to {MaxPageSize}.");
         var size = request.PageSize == 0 ? DefaultPageSize : request.PageSize;
+        var after = request.PageToken == "" ? default((DateTimeOffset At, Guid Id)?) : ReadPageToken(request.PageToken); // a bad token fails before the cache
 
         async Task<QueryAuditLogResponse> Load()
         {
@@ -169,11 +169,8 @@ public sealed class AdminService(
             if (request.Action != "") rows = rows.Where(a => a.Action == request.Action);
             if (request.TargetType != "") rows = rows.Where(a => a.TargetType == request.TargetType);
             if (request.TargetId != "") rows = rows.Where(a => a.TargetId == request.TargetId);
-            if (request.PageToken != "")
-            {
-                var (at, id) = ReadPageToken(request.PageToken);
-                rows = rows.Where(a => a.OccurredAt < at || (a.OccurredAt == at && a.Id.CompareTo(id) < 0));
-            }
+            if (after is var (lastAt, lastId))
+                rows = rows.Where(a => a.OccurredAt <= lastAt && (a.OccurredAt < lastAt || a.Id.CompareTo(lastId) < 0)); // leading bound first so the index is sought
 
             var page = await rows.OrderByDescending(a => a.OccurredAt).ThenByDescending(a => a.Id).Take(size + 1)
                 .Select(a => new AuditRow(a.Id, a.OccurredAt, a.ActorId, a.ActorRole, a.Service, a.Action, a.TargetType, a.TargetId, a.Details)).ToListAsync(context.CancellationToken);
@@ -195,26 +192,17 @@ public sealed class AdminService(
                     }),
                 },
             };
-            if (page.Count > size) response.NextPageToken = WritePageToken(page[size - 1]);
+            if (page.Count > size) response.NextPageToken = PageToken.Encode("audit", page[size - 1].OccurredAt, page[size - 1].Id);
             return response;
         }
 
         return await reads.GetOrLoadFieldAsync("query_audit_log", CacheKeys.Audit, ReadCache.Field(request), QueryAuditLogResponse.Parser, ReadCache.Shared, Load);
     }
 
-    private static string WritePageToken(AuditRow last) =>
-        Base64Url.EncodeToString(Encoding.UTF8.GetBytes($"{last.OccurredAt.UtcTicks}|{last.Id}"));
-
     private static (DateTimeOffset At, Guid Id) ReadPageToken(string token)
     {
-        try
-        {
-            var parts = Encoding.UTF8.GetString(Base64Url.DecodeFromChars(token)).Split('|');
-            if (parts.Length == 2 && long.TryParse(parts[0], out var ticks) && ticks >= 0 && ticks <= DateTime.MaxValue.Ticks && Guid.TryParse(parts[1], out var id))
-                return (new DateTimeOffset(ticks, TimeSpan.Zero), id);
-        }
-        catch (FormatException) { }
-        throw IdentityErrors.Validation("page_token", "The page token is not valid.");
+        try { return PageToken.Decode<DateTimeOffset, Guid>(token, "audit"); }
+        catch (InvalidPageTokenException) { throw IdentityErrors.Validation("page_token", PageToken.InvalidMessage); }
     }
 
     /// <summary>

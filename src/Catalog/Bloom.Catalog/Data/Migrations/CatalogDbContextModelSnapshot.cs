@@ -228,12 +228,6 @@ namespace Bloom.Catalog.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("MinPriceCents")
-                        .HasDatabaseName("ix_products_min_price_cents");
-
-                    b.HasIndex("PublishedAt")
-                        .HasDatabaseName("ix_products_published_at");
-
                     b.HasIndex("SearchVector")
                         .HasDatabaseName("ix_products_search_vector");
 
@@ -245,6 +239,28 @@ namespace Bloom.Catalog.Data.Migrations
 
                     b.HasIndex("CategoryId", "Status")
                         .HasDatabaseName("ix_products_category_status");
+
+                    b.HasIndex("UpdatedAt", "Id")
+                        .IsDescending(true, false)
+                        .HasDatabaseName("ix_products_updated_desc_id");
+
+                    b.HasIndex(new[] { "PublishedAt", "Id" }, "ix_products_search_newest")
+                        .IsDescending(true, false)
+                        .HasDatabaseName("ix_products_search_newest")
+                        .HasFilter("kind = 'physical' AND (launch_stage IN ('announced', 'preorder_open') OR (COALESCE(launch_stage, 'released') = 'released' AND status = 'active'))");
+
+                    NpgsqlIndexBuilderExtensions.HasNullSortOrder(b.HasIndex(new[] { "PublishedAt", "Id" }, "ix_products_search_newest"), new[] { NullSortOrder.NullsLast, NullSortOrder.Unspecified });
+
+                    b.HasIndex(new[] { "MinPriceCents", "Id" }, "ix_products_search_price_asc")
+                        .HasDatabaseName("ix_products_search_price_asc")
+                        .HasFilter("kind = 'physical' AND (launch_stage IN ('announced', 'preorder_open') OR (COALESCE(launch_stage, 'released') = 'released' AND status = 'active'))");
+
+                    b.HasIndex(new[] { "MinPriceCents", "Id" }, "ix_products_search_price_desc")
+                        .IsDescending(true, false)
+                        .HasDatabaseName("ix_products_search_price_desc")
+                        .HasFilter("kind = 'physical' AND (launch_stage IN ('announced', 'preorder_open') OR (COALESCE(launch_stage, 'released') = 'released' AND status = 'active'))");
+
+                    NpgsqlIndexBuilderExtensions.HasNullSortOrder(b.HasIndex(new[] { "MinPriceCents", "Id" }, "ix_products_search_price_desc"), new[] { NullSortOrder.NullsLast, NullSortOrder.Unspecified });
 
                     b.ToTable("products", null, t =>
                         {
@@ -358,6 +374,9 @@ namespace Bloom.Catalog.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("CreatedAt", "Id")
+                        .HasDatabaseName("ix_reviews_created_id");
+
                     b.HasIndex("ProductId", "AccountId")
                         .IsUnique()
                         .HasDatabaseName("ux_reviews_product_account")
@@ -365,6 +384,9 @@ namespace Bloom.Catalog.Data.Migrations
 
                     b.HasIndex("ProductId", "CreatedAt")
                         .HasDatabaseName("ix_reviews_product_created_at");
+
+                    b.HasIndex("Status", "CreatedAt", "Id")
+                        .HasDatabaseName("ix_reviews_status_created_id");
 
                     b.ToTable("reviews", null, t =>
                         {

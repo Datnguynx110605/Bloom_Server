@@ -129,14 +129,14 @@ public class ReadCacheTests(Containers containers)
         await using var t = await TestCatalog.StartAsync(containers);
         var category = await Seed.CategoryAsync(t);
         await Seed.ProductAsync(t, category.Id);
-        Assert.Equal(1, (await (await ListAdminProductsAsync(t)).OkJsonAsync()).GetProperty("total").GetInt32());
+        Assert.Equal(1, (await (await ListAdminProductsAsync(t)).OkJsonAsync()).GetProperty("items").GetArrayLength());
         Assert.True(await t.Redis.KeyExistsAsync(CatalogCache.AdminProductsKey));
 
         var body = new { categoryId = category.Id, kind = "physical", name = "New", slug = "new", descriptionMd = "", specs = Array.Empty<object>(), serialized = false, coverageMonths = 0 };
         await (await t.SendAsync(HttpMethod.Post, $"{Admin}/products", body, Manager)).OkJsonAsync();
 
         await GoneAsync(t, CatalogCache.AdminProductsKey);
-        Assert.Equal(2, (await (await ListAdminProductsAsync(t)).OkJsonAsync()).GetProperty("total").GetInt32());
+        Assert.Equal(2, (await (await ListAdminProductsAsync(t)).OkJsonAsync()).GetProperty("items").GetArrayLength());
     }
 
     [Fact]
@@ -164,7 +164,7 @@ public class ReadCacheTests(Containers containers)
         await (await t.SendAsync(HttpMethod.Delete, $"/api/reviews/{product.Id}", caller: TestCaller.Customer(account))).OkJsonAsync();
 
         await AssertReviewListsGoneAsync(t, product.Id);
-        Assert.Equal(0, (await (await ListAdminReviewsAsync(t)).OkJsonAsync()).GetProperty("total").GetInt32());
+        Assert.Equal(0, (await (await ListAdminReviewsAsync(t)).OkJsonAsync()).GetProperty("items").GetArrayLength());
     }
 
     [Fact]
@@ -237,10 +237,10 @@ public class ReadCacheTests(Containers containers)
         for (var i = 0; i < 2; i++)
         {
             Assert.Equal(product.Id.ToString(), (await (await GetAdminProductAsync(t, product.Id)).OkJsonAsync()).GetProperty("id").GetString());
-            Assert.Equal(1, (await (await ListAdminProductsAsync(t)).OkJsonAsync()).GetProperty("total").GetInt32());
-            Assert.Equal(1, (await (await ListAdminReviewsAsync(t)).OkJsonAsync()).GetProperty("total").GetInt32());
-            Assert.Equal(1, (await (await ListReviewsAsync(t, product.Id)).OkJsonAsync()).GetProperty("total").GetInt32());
-            Assert.Equal(1, (await (await ListReviewsAsync(t, product.Id, TestCaller.Customer(account))).OkJsonAsync()).GetProperty("total").GetInt32());
+            Assert.Equal(1, (await (await ListAdminProductsAsync(t)).OkJsonAsync()).GetProperty("items").GetArrayLength());
+            Assert.Equal(1, (await (await ListAdminReviewsAsync(t)).OkJsonAsync()).GetProperty("items").GetArrayLength());
+            Assert.Equal(1, (await (await ListReviewsAsync(t, product.Id)).OkJsonAsync()).GetProperty("reviews").GetArrayLength());
+            Assert.Equal(1, (await (await ListReviewsAsync(t, product.Id, TestCaller.Customer(account))).OkJsonAsync()).GetProperty("reviews").GetArrayLength());
         }
     }
 }

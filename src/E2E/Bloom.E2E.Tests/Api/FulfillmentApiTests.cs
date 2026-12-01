@@ -113,7 +113,7 @@ public sealed class FulfillmentApiTests
 
         await (await warehouse.Http.SendAsync(HttpMethod.Get, $"{Route}/tasks?status=bogus")).ExpectValidationAsync("status");
         await (await warehouse.Http.SendAsync(HttpMethod.Get, $"{Route}/tasks?pageSize=101")).ExpectValidationAsync("page_size");
-        await (await warehouse.Http.SendAsync(HttpMethod.Get, $"{Route}/tasks?page=-1")).ExpectValidationAsync("page");
+        await (await warehouse.Http.SendAsync(HttpMethod.Get, $"{Route}/tasks?pageToken=!!!")).ExpectValidationAsync("page_token");
         Assert.True(Items(await warehouse.Http.GetJsonAsync($"{Route}/tasks?status=pending&pageSize=1")).Length <= 1);
 
         await (await Post("/tasks/not-a-uuid/start", new { version = 0 })).ExpectValidationAsync("task_id");
@@ -146,7 +146,7 @@ public sealed class FulfillmentApiTests
         await (await warehouse.Http.SendAsync(HttpMethod.Get, $"{Route}/returns?pageSize=101")).ExpectValidationAsync("page_size");
         await (await support.Http.SendAsync(HttpMethod.Get, $"{Route}/failures?status=bogus")).ExpectValidationAsync("status");
         await (await support.Http.SendAsync(HttpMethod.Get, $"{Route}/failures?pageSize=101")).ExpectValidationAsync("page_size");
-        await (await support.Http.SendAsync(HttpMethod.Get, $"{Route}/failures?page=-1")).ExpectValidationAsync("page");
+        await (await support.Http.SendAsync(HttpMethod.Get, $"{Route}/failures?pageToken=!!!")).ExpectValidationAsync("page_token");
         Assert.True(Items(await support.Http.GetJsonAsync($"{Route}/failures?status=possibly_lost&pageSize=1")).Length <= 1);
 
         await (await warehouse.Http.SendAsync(HttpMethod.Post, $"{Route}/returns/not-a-uuid/receive", new { })).ExpectValidationAsync("return_id");
@@ -194,7 +194,7 @@ public sealed class FulfillmentApiTests
         var mine = await customer.Http.GetJsonAsync("/api/returns");
         Assert.Empty(Items(mine)); // a new customer has none
         await (await customer.Http.SendAsync(HttpMethod.Get, "/api/returns?pageSize=101")).ExpectValidationAsync("page_size");
-        await (await customer.Http.SendAsync(HttpMethod.Get, "/api/returns?page=-1")).ExpectValidationAsync("page");
+        await (await customer.Http.SendAsync(HttpMethod.Get, "/api/returns?pageToken=!!!")).ExpectValidationAsync("page_token");
 
         await (await customer.Http.SendAsync(HttpMethod.Post, "/api/returns", new { orderId = Guid.NewGuid(), units })).ExpectErrorAsync(400, "IDEMPOTENCY_KEY_REQUIRED");
         await (await customer.Http.SendAsync(HttpMethod.Post, "/api/returns", new { orderId = Guid.NewGuid(), units }, headers: new Dictionary<string, string> { ["Idempotency-Key"] = "x" })).ExpectErrorAsync(400, "IDEMPOTENCY_KEY_INVALID");

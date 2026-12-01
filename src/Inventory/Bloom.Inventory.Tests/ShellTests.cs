@@ -45,6 +45,13 @@ public class ShellTests(Containers containers)
         }
     }
 
+    [Theory, InlineData("00:00:00"), InlineData("-00:00:01")]
+    public void Catalog_deadline_must_be_positive(string value)
+    {
+        var e = Assert.Throws<InvalidOperationException>(() => Build("api", new() { ["Inventory:CatalogDeadline"] = value }));
+        Assert.Contains("Inventory:CatalogDeadline", e.Message);
+    }
+
     public static TheoryData<string, StatusCode> ReasonTable() => new()
     {
         { "SOLD_OUT", StatusCode.FailedPrecondition }, { "RECEIPT_INVALID", StatusCode.InvalidArgument },

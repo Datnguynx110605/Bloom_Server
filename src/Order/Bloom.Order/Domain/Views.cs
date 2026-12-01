@@ -3,6 +3,7 @@ using Bloom.Order.Caching;
 using Bloom.Order.Contracts;
 using Bloom.Order.Data;
 using Bloom.Order.Errors;
+using Bloom.Shared.Paging;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
@@ -42,6 +43,9 @@ internal sealed record SettingsRow(long ExpressFeeCents, long Version, Guid? Upd
 /// <summary>Projection-row to proto mapping for the Cart and staff APIs.</summary>
 public static class Views
 {
+    /// <summary>Token tags of the two order lists; the same constant reads and writes a list's token.</summary>
+    public const string MyOrdersTag = "orders.mine", SearchOrdersTag = "orders.search";
+
     /// <summary>
     /// The account's cart with each line's current catalog price and flags (spec §4). Prices are never stored. <c>UNAVAILABLE</c> when the catalog fails;
     /// when inventory fails <c>out_of_stock</c> is left out.
@@ -141,16 +145,19 @@ public static class Views
         return view;
     }
 
-    /// <summary>One page of <paramref name="orders"/>, newest first (<c>created_at DESC, id DESC</c>).</summary>
-    public static async Task<Api.ListOrdersResponse> OrderPageAsync(IQueryable<OrderRow> orders, int skip, int take, CancellationToken ct)
+    /// <summary>One page of <paramref name="orders"/>, newest first (<c>created_at DESC, id DESC</c>), after the row <paramref name="after"/>; the token carries the last row's key.</summary>
+    public static async Task<Api.ListOrdersResponse> OrderPageAsync(IQueryable<OrderRow> orders, (DateTimeOffset At, Guid Id)? after, int size, string tag, CancellationToken ct)
     {
-        var rows = await orders.OrderByDescending(o => o.CreatedAt).ThenByDescending(o => o.Id).Skip(skip).Take(take)
+        // The leading bound comes first so the index is sought, not scanned past the skipped rows.
+        if (after is var (at, id)) orders = orders.Where(o => o.CreatedAt <= at && (o.CreatedAt < at || o.Id.CompareTo(id) < 0));
+        var rows = await orders.OrderByDescending(o => o.CreatedAt).ThenByDescending(o => o.Id).Take(size + 1)
             .Select(o => new OrderSummaryRow(o.Id, o.Number, o.Kind, o.Status, o.TotalCents, o.CreatedAt)).ToListAsync(ct);
         var response = new Api.ListOrdersResponse();
-        response.Items.AddRange(rows.Select(o => new Api.OrderSummary
+        response.Items.AddRange(rows.Take(size).Select(o => new Api.OrderSummary
         {
             Id = o.Id.ToString("D"), Number = o.Number, Kind = o.Kind, Status = o.Status, TotalCents = o.TotalCents, CreatedAt = Timestamp.FromDateTimeOffset(o.CreatedAt),
         }));
+        if (rows.Count > size) response.NextPageToken = PageToken.Encode(tag, rows[size - 1].CreatedAt, rows[size - 1].Id);
         return response;
     }
 

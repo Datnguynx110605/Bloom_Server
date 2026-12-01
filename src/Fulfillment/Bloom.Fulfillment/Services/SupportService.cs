@@ -9,6 +9,7 @@ using Bloom.Inventory.Contracts;
 using Bloom.Shared.Caching;
 using Bloom.Shared.Idempotency;
 using Bloom.Shared.Messaging;
+using Bloom.Shared.Paging;
 using Bloom.Shared.Persistence;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
@@ -145,16 +146,21 @@ public sealed class SupportService(
     public override async Task<ListDeliveryFailuresResponse> ListDeliveryFailures(ListDeliveryFailuresRequest request, ServerCallContext context)
     {
         Caller.From(context).RequireStaff(Caller.Deciders);
-        var (skip, take) = Inputs.Paging(request.Page, request.PageSize);
+        var size = Inputs.PageSize(request.PageSize);
+        var after = Inputs.After(request.PageToken, "delivery_failures"); // a bad token fails before the cache
         if (request.HasStatus && !FailureStatuses.All.Contains(request.Status)) throw FulfillmentErrors.Validation("status", "Not a delivery failure status.");
 
         var ct = context.CancellationToken;
-        return await reads.GetOrLoadFieldAsync("list_delivery_failures", CacheKeys.DeliveryFailures, $"{(request.HasStatus ? request.Status : "")}:{skip}:{take}", ListDeliveryFailuresResponse.Parser, ReadCache.Shared, async () =>
+        return await reads.GetOrLoadFieldAsync("list_delivery_failures", CacheKeys.DeliveryFailures, $"{(request.HasStatus ? request.Status : "")}:{size}:{request.PageToken}", ListDeliveryFailuresResponse.Parser, ReadCache.Shared, async () =>
         {
-            var rows = db.DeliveryFailures.AsNoTracking();
-            if (request.HasStatus) rows = rows.Where(f => f.Status == request.Status);
-            var page = await rows.OrderBy(f => f.CreatedAt).ThenBy(f => f.ShipmentId).Skip(skip).Take(take).Select(FailureRow.Select).ToListAsync(ct);
-            return new ListDeliveryFailuresResponse { Items = { await Views.FailuresAsync(db, page, ct) } };
+            var failures = db.DeliveryFailures.AsNoTracking();
+            if (request.HasStatus) failures = failures.Where(f => f.Status == request.Status);
+            // The leading bound comes first so the index is sought, not scanned past the skipped rows; the token's Guid is the shipment id.
+            if (after is var (at, id)) failures = failures.Where(f => f.CreatedAt >= at && (f.CreatedAt > at || f.ShipmentId.CompareTo(id) > 0));
+            var rows = await failures.OrderBy(f => f.CreatedAt).ThenBy(f => f.ShipmentId).Take(size + 1).Select(FailureRow.Select).ToListAsync(ct);
+            var response = new ListDeliveryFailuresResponse { Items = { await Views.FailuresAsync(db, [.. rows.Take(size)], ct) } };
+            if (rows.Count > size) response.NextPageToken = PageToken.Encode("delivery_failures", rows[size - 1].CreatedAt, rows[size - 1].ShipmentId);
+            return response;
         });
     }
 

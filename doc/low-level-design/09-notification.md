@@ -104,7 +104,7 @@ The 90-day purge deletes no keys; an aged-out notification can show for up to 60
 
 | Method | Caller | Request → Response |
 |---|---|---|
-| `ListNotifications` | Customer | `page` (keyset by `created_at, id`) → notifications |
+| `ListNotifications` | Customer | `page_token` (keyset by `created_at DESC, id DESC`, fixed page of 20, no `page_size`) → notifications and `next_page_token` (empty on the last page). The token is the shared `PageToken` codec with tag `notifications` ([00-reliability §3](00-reliability.md#3-component-structure), [HLD-ADR-024](../high-level-design/adr/HLD-ADR-024-cursor-pagination.md)); an unreadable token or one from another list → `VALIDATION_FAILED` on `page_token`, message "The page token is not valid." |
 | `GetUnreadCount` | Customer | → count |
 | `MarkRead` / `MarkAllRead` | Customer | `ids[]` / — |
 | `GetWsTicket` | Customer | → `ticket` (single use, 30 s) |

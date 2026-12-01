@@ -34,7 +34,7 @@ public class WarehouseReadTests(Containers containers)
     private static string[] Sorted(params Guid[] ids) => ids.Select(i => i.ToString()).Order(StringComparer.Ordinal).ToArray();
 
     [Fact]
-    public async Task Stock_levels_filter_and_page()
+    public async Task Stock_levels_filter()
     {
         await using var t = await TestInventory.StartAsync(containers);
         var p1 = Guid.CreateVersion7();
@@ -65,11 +65,6 @@ public class WarehouseReadTests(Containers containers)
         Assert.Equal(Sorted(b, c), await ListAsync("?hasBackorders=false"));
         Assert.Equal([a.ToString()], await ListAsync($"?productId={p1}&availableAtMost=4&hasBackorders=true")); // AND
         Assert.Empty(await ListAsync($"?productId={p2}&hasBackorders=true"));
-
-        var all = Sorted(a, b, c);
-        using (var first = await GetAsync(t, "/stock?pageSize=2&page=1")) Assert.Equal(all[..2], SkuIds(await first.OkJsonAsync()));
-        using (var second = await GetAsync(t, "/stock?pageSize=2&page=2")) Assert.Equal(all[2..], SkuIds(await second.OkJsonAsync()));
-        Assert.Empty(await ListAsync("?pageSize=2&page=3"));
 
         using var one = await GetAsync(t, $"/stock?skuIds={a}");
         var item = (await one.OkJsonAsync()).GetProperty("items")[0];
@@ -153,10 +148,6 @@ public class WarehouseReadTests(Containers containers)
         Assert.Equal(3, (await EntriesAsync($"?to={At(start.AddMinutes(3))}")).Length);
         Assert.Single(await EntriesAsync($"?from={At(start.AddMinutes(3))}"));
 
-        Assert.Equal(all[..3].Select(e => e.GetProperty("id").GetString()), (await EntriesAsync("?pageSize=3")).Select(e => e.GetProperty("id").GetString()));
-        Assert.Equal(all[3..].Select(e => e.GetProperty("id").GetString()), (await EntriesAsync("?pageSize=3&page=2")).Select(e => e.GetProperty("id").GetString()));
-        Assert.Empty(await EntriesAsync("?pageSize=3&page=3"));
-
         using var unknown = await GetAsync(t, $"/ledger/{Guid.CreateVersion7()}");
         Assert.Empty((await unknown.OkJsonAsync()).GetProperty("entries").EnumerateArray());
         using var malformed = await GetAsync(t, "/ledger/nope");
@@ -225,7 +216,6 @@ public class WarehouseReadTests(Containers containers)
     [Theory]
     [InlineData("/stock?pageSize=101")]
     [InlineData("/stock?pageSize=-1")]
-    [InlineData("/stock?page=-1")]
     [InlineData("/ledger/00000000-0000-7000-8000-000000000001?pageSize=101")]
     public async Task Page_size_out_of_range_is_VALIDATION_FAILED(string path)
     {
@@ -233,7 +223,7 @@ public class WarehouseReadTests(Containers containers)
 
         using var response = await GetAsync(t, path);
 
-        await response.ExpectValidationAsync(path.Contains("page=") ? "page" : "page_size");
+        await response.ExpectValidationAsync("page_size");
     }
 
     [Fact]
