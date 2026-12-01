@@ -12,7 +12,8 @@ namespace Bloom.Shared.Caching;
 /// <summary>Histogram <c>{service}_read_seconds</c> of the cached read endpoints, split by <c>endpoint</c> and <c>cache</c> (hit | miss).</summary>
 public sealed class ReadMetrics(IMeterFactory meterFactory, BloomOptions options)
 {
-    private readonly Histogram<double> _read = meterFactory.Create(BloomMetrics.MeterName).CreateHistogram<double>($"{options.ServiceName}_read_seconds", "s");
+    private readonly Histogram<double> _read = meterFactory.Create(BloomMetrics.MeterName).CreateHistogram<double>($"{options.ServiceName}_read_seconds", "s",
+        advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5] });
 
     public void Record(string endpoint, bool hit, double seconds) =>
         _read.Record(seconds, new("endpoint", endpoint), new("cache", hit ? "hit" : "miss"));
@@ -23,7 +24,7 @@ public static class BloomRedis
     public static IConnectionMultiplexer Connect(string configuration)
     {
         var redis = ConfigurationOptions.Parse(configuration);
-        redis.AbortOnConnectFail = false; // start and serve while Redis is down (plan R10)
+        redis.AbortOnConnectFail = false; // start and serve while Redis is down (spec Global Constraints: Redis options)
         redis.ConnectTimeout = 1000;
         redis.AsyncTimeout = 1000;
         redis.SyncTimeout = 1000; // commands queued while disconnected time out by this one, not AsyncTimeout
@@ -41,7 +42,7 @@ public sealed class ReadCache(IConnectionMultiplexer redis, ReadMetrics metrics)
     public static readonly TimeSpan PerUser = TimeSpan.FromSeconds(60);
 
     /// <summary><c>RedisTimeoutException</c> (a connected but slow Redis) derives from <see cref="TimeoutException"/>, not <see cref="RedisException"/>.</summary>
-    private static bool IsRedisFailure(Exception e) => e is RedisException or TimeoutException;
+    public static bool IsRedisFailure(Exception e) => e is RedisException or TimeoutException;
 
     /// <summary>Lower-hex SHA-256 of the request, the field of a per-request hash. Callers sort repeated fields first.</summary>
     public static string Field(IMessage request) => Convert.ToHexStringLower(SHA256.HashData(request.ToByteArray()));
@@ -49,20 +50,20 @@ public sealed class ReadCache(IConnectionMultiplexer redis, ReadMetrics metrics)
     public Task<T> GetOrLoadAsync<T>(string endpoint, string key, MessageParser<T> parser, TimeSpan ttl, Func<Task<T>> load) where T : class, IMessage<T> =>
         GetOrLoadAsync(endpoint, key, parser, _ => ttl, load);
 
-    /// <param name="ttl">Computed from the loaded value; a TTL of zero or less stores nothing.</param>
+    /// <param name="ttl">Computed from the loaded value; a TTL of zero or less stores nothing. The store is fire-and-forget.</param>
     public Task<T> GetOrLoadAsync<T>(string endpoint, string key, MessageParser<T> parser, Func<T, TimeSpan> ttl, Func<Task<T>> load) where T : class, IMessage<T> =>
-        ReadThroughAsync(endpoint, db => db.StringGetAsync(key), parser, load, async (db, value) =>
+        ReadThroughAsync(endpoint, db => db.StringGetAsync(key), parser, load, (db, value) =>
         {
             var t = ttl(value);
-            if (t > TimeSpan.Zero) await db.StringSetAsync(key, value.ToByteArray(), t);
+            if (t > TimeSpan.Zero) db.StringSet(key, value.ToByteArray(), t, flags: CommandFlags.FireAndForget);
         });
 
     /// <summary>One field of a hash that a single <see cref="Delete"/> drops; the hash TTL is set only when the hash is created.</summary>
     public Task<T> GetOrLoadFieldAsync<T>(string endpoint, string hash, string field, MessageParser<T> parser, TimeSpan ttl, Func<Task<T>> load) where T : class, IMessage<T> =>
-        ReadThroughAsync(endpoint, db => db.HashGetAsync(hash, field), parser, load, async (db, value) =>
+        ReadThroughAsync(endpoint, db => db.HashGetAsync(hash, field), parser, load, (db, value) =>
         {
-            await db.HashSetAsync(hash, field, value.ToByteArray());
-            await db.KeyExpireAsync(hash, ttl, ExpireWhen.HasNoExpiry);
+            db.HashSet(hash, field, value.ToByteArray(), flags: CommandFlags.FireAndForget);
+            db.KeyExpire(hash, ttl, ExpireWhen.HasNoExpiry, CommandFlags.FireAndForget);
         });
 
     /// <summary>Fire-and-forget: never awaited, never logged, never throws.</summary>
@@ -78,7 +79,7 @@ public sealed class ReadCache(IConnectionMultiplexer redis, ReadMetrics metrics)
         context.AfterCommit.Add(() => { Delete(keys); return Task.CompletedTask; });
 
     private async Task<T> ReadThroughAsync<T>(string endpoint, Func<IDatabase, Task<RedisValue>> get, MessageParser<T> parser,
-        Func<Task<T>> load, Func<IDatabase, T, Task> store) where T : class, IMessage<T>
+        Func<Task<T>> load, Action<IDatabase, T> store) where T : class, IMessage<T>
     {
         var start = Stopwatch.GetTimestamp();
         var db = redis.GetDatabase();
@@ -94,11 +95,12 @@ public sealed class ReadCache(IConnectionMultiplexer redis, ReadMetrics metrics)
             }
         }
         catch (Exception e) when (IsRedisFailure(e)) { getFailed = true; }
+        catch (InvalidProtocolBufferException) { } // unreadable entry: a miss, the store below overwrites it
 
         var value = await load();
         if (!getFailed)
         {
-            try { await store(db, value); }
+            try { store(db, value); }
             catch (Exception e) when (IsRedisFailure(e)) { }
         }
         metrics.Record(endpoint, false, Stopwatch.GetElapsedTime(start).TotalSeconds);

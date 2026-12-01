@@ -57,6 +57,24 @@ public class ReadCacheTests(Containers containers) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task An_unreadable_cached_value_is_a_miss_that_is_overwritten()
+    {
+        var key = NewKey();
+        var db = _redis.GetDatabase();
+        await db.StringSetAsync(key, new byte[] { 0xFF, 0xFF, 0xFF });
+        var loads = 0;
+        Task<ChargeResponse> Load() { loads++; return Task.FromResult(Charge("c")); }
+        using var capture = new MetricCapture();
+
+        var value = await _cache.GetOrLoadAsync("e", key, ChargeResponse.Parser, ReadCache.Shared, Load);
+
+        Assert.Equal(Charge("c"), value);
+        Assert.Equal(1, loads);
+        Assert.Equal(1, capture.Count("svc_read_seconds", ("cache", "miss")));
+        Assert.Equal(Charge("c"), ChargeResponse.Parser.ParseFrom((byte[])(await db.StringGetAsync(key))!));
+    }
+
+    [Fact]
     public async Task Hash_fields_share_one_delete()
     {
         var hash = NewKey();

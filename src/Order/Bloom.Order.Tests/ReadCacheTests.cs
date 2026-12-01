@@ -41,6 +41,7 @@ public class ReadCacheTests(Containers containers)
 
     private static async Task AssertCachedAsync(TestOrder t, params RedisKey[] keys)
     {
+        await t.CacheSettledAsync(); // a miss stores fire-and-forget
         foreach (var key in keys) Assert.True(await t.Redis.KeyExistsAsync(key), $"{key} should be cached");
     }
 

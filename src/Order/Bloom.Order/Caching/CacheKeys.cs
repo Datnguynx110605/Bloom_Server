@@ -2,7 +2,6 @@ using StackExchange.Redis;
 
 namespace Bloom.Order.Caching;
 
-/// <summary>Redis keys of the cached read views (cache-aside rollout spec). Writers and readers must spell them the same way.</summary>
 public static class CacheKeys
 {
     public static string Cart(Guid accountId) => $"cart:{accountId:D}";

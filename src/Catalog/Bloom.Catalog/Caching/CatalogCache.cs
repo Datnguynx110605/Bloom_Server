@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using Bloom.Shared.Caching;
 using Google.Protobuf;
 using StackExchange.Redis;
@@ -21,9 +20,6 @@ public sealed class CatalogCache(IConnectionMultiplexer redis, ReadCache reads)
     private const string VersionKey = "catalog:version";
     private static readonly TimeSpan Ttl = TimeSpan.FromMinutes(10);
 
-    /// <summary><c>RedisTimeoutException</c> (a connected but slow Redis) derives from <see cref="TimeoutException"/>, not <see cref="RedisException"/>.</summary>
-    private static bool IsRedisFailure(Exception e) => e is RedisException or TimeoutException;
-
     public static string ProductKey(Guid id) => $"product:{id}";
 
     public static string AdminProductKey(Guid id) => $"admin:product:{id}";
@@ -35,7 +31,7 @@ public sealed class CatalogCache(IConnectionMultiplexer redis, ReadCache reads)
 
     /// <summary>Search keys carry the listings version, so a version bump retires every old page at once. Callers sort <c>option_value_ids</c> first.</summary>
     public static string SearchKey(long version, IMessage request) =>
-        $"search:{version}:{Convert.ToHexStringLower(SHA256.HashData(request.ToByteArray()))}";
+        $"search:{version}:{ReadCache.Field(request)}";
 
     /// <summary>A failed read is a miss that must not be followed by a SET (plan R10): callers check <see cref="CacheRead{T}.Failed"/>.</summary>
     public async Task<CacheRead<T>> GetAsync<T>(string key, MessageParser<T> parser) where T : class, IMessage<T>
@@ -45,20 +41,20 @@ public sealed class CatalogCache(IConnectionMultiplexer redis, ReadCache reads)
             var value = await redis.GetDatabase().StringGetAsync(key);
             return new(value.IsNull ? null : parser.ParseFrom((byte[])value!), false);
         }
-        catch (Exception e) when (IsRedisFailure(e)) { return new(null, true); }
+        catch (Exception e) when (ReadCache.IsRedisFailure(e)) { return new(null, true); }
     }
 
     public async Task SetAsync(string key, IMessage value)
     {
         try { await redis.GetDatabase().StringSetAsync(key, value.ToByteArray(), Ttl); }
-        catch (Exception e) when (IsRedisFailure(e)) { }
+        catch (Exception e) when (ReadCache.IsRedisFailure(e)) { }
     }
 
     /// <summary>Null when Redis fails: the caller reads Postgres and neither GETs nor SETs a search key (plan R10).</summary>
     public async Task<long?> CatalogVersionAsync()
     {
         try { return (long)await redis.GetDatabase().StringGetAsync(VersionKey); }
-        catch (Exception e) when (IsRedisFailure(e)) { return null; }
+        catch (Exception e) when (ReadCache.IsRedisFailure(e)) { return null; }
     }
 
     /// <summary>Fire-and-forget: never awaited, never logged, never throws (D9).</summary>
@@ -71,6 +67,6 @@ public sealed class CatalogCache(IConnectionMultiplexer redis, ReadCache reads)
         reads.Delete([.. keys]);
         if (!listings) return;
         try { redis.GetDatabase().StringIncrement(VersionKey, flags: CommandFlags.FireAndForget); }
-        catch (Exception e) when (IsRedisFailure(e)) { }
+        catch (Exception e) when (ReadCache.IsRedisFailure(e)) { }
     }
 }

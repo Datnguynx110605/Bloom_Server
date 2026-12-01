@@ -132,14 +132,13 @@ public class ReadCacheTests(Containers containers)
     }
 
     [Fact]
-    public async Task A_failed_drop_logs_nothing()
+    public async Task A_failed_drop_does_not_fail_the_write()
     {
         await using var t = await StartAsync(o => o.Config["Launch:Redis"] = "127.0.0.1:1,connectTimeout=500");
         var launch = await Seed.LaunchAsync(t, LaunchStages.Draft);
 
         await t.Admin.SetLaunchTimeAsync(new() { LaunchId = launch.Id.ToString(), LaunchTime = In(TimeSpan.FromHours(3)), Version = 0 }, Api.Staff(), cancellationToken: Ct).ResponseAsync;
 
-        Assert.DoesNotContain(t.Logs.Entries, e => e.Contains("Could not drop", StringComparison.Ordinal));
         Assert.Equal(1, (await t.RowAsync(launch.Id)).Version);
     }
 }

@@ -147,5 +147,5 @@ public static class Views
 
     /// <summary>How long a coverage may stay cached: <paramref name="ttl"/>, but an <c>active</c> one never past its <c>ends_at</c> (that moment is when its status turns <c>expired</c>).</summary>
     public static TimeSpan CoverageTtl(V1.Coverage coverage, DateTimeOffset now, TimeSpan ttl) =>
-        coverage.Status == CoverageStatuses.Active ? TimeSpan.FromTicks(Math.Min(ttl.Ticks, (coverage.EndsAt.ToDateTimeOffset() - now).Ticks)) : ttl;
+        coverage.Status == CoverageStatuses.Active && coverage.EndsAt is not null ? TimeSpan.FromTicks(Math.Min(ttl.Ticks, (coverage.EndsAt.ToDateTimeOffset() - now).Ticks)) : ttl;
 }
