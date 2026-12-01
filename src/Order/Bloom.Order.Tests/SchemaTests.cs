@@ -83,6 +83,22 @@ public class SchemaTests(Containers containers)
     }
 
     [Fact]
+    public async Task Cursor_paging_indexes_exist()
+    {
+        await using var t = await TestOrder.StartAsync(containers);
+        await using var db = t.NewDb();
+
+        var defs = await db.Database.SqlQuery<string>($"SELECT indexdef AS \"Value\" FROM pg_indexes WHERE indexname IN ('ix_orders_status_created_id', 'ix_orders_created_id', 'ix_coupons_created_id') ORDER BY indexname").ToListAsync(Ct);
+
+        Assert.Equal(
+        [
+            "CREATE INDEX ix_coupons_created_id ON public.coupons USING btree (created_at, id)",
+            "CREATE INDEX ix_orders_created_id ON public.orders USING btree (created_at, id)",
+            "CREATE INDEX ix_orders_status_created_id ON public.orders USING btree (status, created_at, id)",
+        ], defs);
+    }
+
+    [Fact]
     public async Task Settings_are_seeded_with_a_15_dollar_express_fee()
     {
         await using var t = await TestOrder.StartAsync(containers);

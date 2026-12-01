@@ -69,7 +69,7 @@ message CartLine {
 
 // 03-order §5.1, staff API: coupons (catalog manager, admin) under /api/admin/coupons and checkout settings (admin) under /api/admin/settings (spec §6).
 service OrderStaff {
-  // Newest first; `active` filters. `page` from 1 (0 is 1), `page_size` 1-100 (0 is 50).
+  // Newest first; `active` filters. `page_size` 1-100 (0 is 50); `page_token` is the `next_page_token` of the previous page, "" for the first.
   rpc ListCoupons(ListCouponsRequest) returns (ListCouponsResponse) {
     option (google.api.http) = { get: "/api/admin/coupons" };
   }
@@ -94,7 +94,7 @@ service OrderStaff {
     option (google.api.http) = { get: "/api/admin/orders/{order_id}" };
   }
 
-  // Newest first; `number`, `account_id` and `status` filter in any combination. `page` from 1 (0 is 1), `page_size` 1-100 (0 is 50).
+  // Newest first; `number`, `account_id` and `status` filter in any combination. `page_size` 1-100 (0 is 50); `page_token` is the `next_page_token` of the previous page, "" for the first.
   rpc SearchOrders(SearchOrdersRequest) returns (ListOrdersResponse) {
     option (google.api.http) = { get: "/api/admin/orders" };
   }
@@ -170,13 +170,16 @@ message DeactivateCouponRequest {
 }
 
 message ListCouponsRequest {
+  reserved 2;
+  reserved "page";
   optional bool active = 1;
-  int32 page = 2;
   int32 page_size = 3;
+  string page_token = 4;
 }
 
 message ListCouponsResponse {
   repeated Coupon items = 1;
+  string next_page_token = 2;
 }
 
 message CheckoutSettings {
@@ -241,7 +244,7 @@ message StartCheckoutResponse {
 
 // 03-order §5.1, Order API: customers only, transcoded to JSON under /api/orders (spec §6). Another customer's order, and any `creating` one, is NOT_FOUND.
 service OrderCustomer {
-  // Newest first, never `creating`. `page` from 1 (0 is 1), `page_size` 1-100 (0 is 50).
+  // Newest first, never `creating`. `page_size` 1-100 (0 is 50); `page_token` is the `next_page_token` of the previous page, "" for the first.
   rpc ListMyOrders(ListMyOrdersRequest) returns (ListOrdersResponse) {
     option (google.api.http) = { get: "/api/orders" };
   }
@@ -323,20 +326,25 @@ message GetOrderRequest {
 }
 
 message ListMyOrdersRequest {
-  int32 page = 1;
+  reserved 1;
+  reserved "page";
   int32 page_size = 2;
+  string page_token = 3;
 }
 
 message SearchOrdersRequest {
   optional string number = 1;
   optional string account_id = 2;
   optional string status = 3;
-  int32 page = 4;
+  reserved 4;
+  reserved "page";
   int32 page_size = 5;
+  string page_token = 6;
 }
 
 message ListOrdersResponse {
   repeated OrderSummary items = 1;
+  string next_page_token = 2;
 }
 
 message CancelOrderRequest {
