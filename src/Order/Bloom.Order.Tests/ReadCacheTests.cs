@@ -200,6 +200,7 @@ public class ReadCacheTests(Containers containers)
 
         Assert.Equal(orderId.ToString("D"), Assert.Single(first.Items).Id);
         Assert.Equal(first, same);
+        await t.CacheSettledAsync(); // a miss stores fire-and-forget
         Assert.Equal(2, await t.Redis.HashLengthAsync(key));
         Assert.Equal(2, metrics.Count("order_read_seconds", ("endpoint", "list_my_orders"), ("cache", "miss")));
         Assert.Equal(1, metrics.Count("order_read_seconds", ("endpoint", "list_my_orders"), ("cache", "hit")));

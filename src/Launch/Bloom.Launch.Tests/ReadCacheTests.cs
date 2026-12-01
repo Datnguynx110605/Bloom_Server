@@ -78,11 +78,13 @@ public class ReadCacheTests(Containers containers)
         await t.SqlAsync($"UPDATE launches SET launch_time = now() - interval '1 second' WHERE id = {due.Id}");
 
         await ListAsync(t);
+        await t.CacheSettledAsync(); // a miss stores fire-and-forget
         Assert.True(await t.Redis.KeyExistsAsync(RedisKeys.AdminLaunches));
         await t.Admin.SetLaunchTimeAsync(new() { LaunchId = edited.Id.ToString(), LaunchTime = In(TimeSpan.FromHours(3)), Version = 0 }, Api.Staff(), cancellationToken: Ct).ResponseAsync;
         await AssertDroppedAsync(t);
 
         await ListAsync(t);
+        await t.CacheSettledAsync(); // a miss stores fire-and-forget
         Assert.True(await t.Redis.KeyExistsAsync(RedisKeys.AdminLaunches));
         await t.RunSchedulerAsync();
         await AssertDroppedAsync(t);
