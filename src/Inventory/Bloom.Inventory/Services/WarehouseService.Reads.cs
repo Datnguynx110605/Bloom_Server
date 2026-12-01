@@ -6,6 +6,7 @@ using Bloom.Inventory.Domain;
 using Bloom.Inventory.Errors;
 using Bloom.Inventory.V1;
 using Bloom.Shared.Caching;
+using Bloom.Shared.Paging;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
@@ -30,7 +31,8 @@ public sealed partial class WarehouseService
     {
         Caller.From(context).RequireStaff(Caller.StockViewers);
         var ct = context.CancellationToken;
-        var (skip, take) = Paging(request.Page, request.PageSize);
+        var size = PageSize(request.PageSize);
+        var after = After<Guid>(request.PageToken, "stock_levels");
         Guid? productId = request.HasProductId ? Inputs.Id(request.ProductId, "product_id") : null;
         var skuIds = request.SkuIds.Select(id => Inputs.Id(id, "sku_ids")).ToList();
         if (request.HasAvailableAtMost && request.AvailableAtMost < 0) throw InventoryErrors.Validation("available_at_most", "The value must not be negative.");
@@ -46,9 +48,12 @@ public sealed partial class WarehouseService
         });
         if (request.HasHasBackorders) rows = rows.Where(r => (r.Backordered > 0) == request.HasBackorders);
 
-        var page = await rows.OrderBy(r => r.Item.SkuId).Skip(skip).Take(take).ToListAsync(ct);
+        if (after is { } last) rows = rows.Where(r => r.Item.SkuId.CompareTo(last) > 0);
+
+        var page = await rows.OrderBy(r => r.Item.SkuId).Take(size + 1).ToListAsync(ct);
         var response = new ListStockLevelsResponse();
-        response.Items.AddRange(page.Select(r => new StockLevel
+        if (page.Count > size) response.NextPageToken = PageToken.Encode("stock_levels", page[size - 1].Item.SkuId);
+        response.Items.AddRange(page.Take(size).Select(r => new StockLevel
         {
             SkuId = r.Item.SkuId.ToString(), ProductId = r.Item.ProductId.ToString(), Serialized = r.Item.Serialized,
             OnHand = r.Item.OnHand, Reserved = r.Item.Reserved, Available = r.Item.OnHand - r.Item.Reserved, Committed = r.Item.Committed,
@@ -62,16 +67,20 @@ public sealed partial class WarehouseService
     {
         Caller.From(context).RequireStaff(Caller.LedgerReaders);
         var ct = context.CancellationToken;
-        var (skip, take) = Paging(request.Page, request.PageSize);
+        var size = PageSize(request.PageSize);
+        var after = After<DateTimeOffset, Guid>(request.PageToken, "ledger");
         var skuId = Inputs.Id(request.SkuId, "sku_id");
 
         var entries = db.StockLedger.AsNoTracking().Where(e => e.SkuId == skuId);
         if (request.From is { } from) entries = entries.Where(e => e.CreatedAt >= from.ToDateTimeOffset());
         if (request.To is { } to) entries = entries.Where(e => e.CreatedAt < to.ToDateTimeOffset());
 
-        var page = await entries.OrderByDescending(e => e.CreatedAt).ThenByDescending(e => e.Id).Skip(skip).Take(take).Select(LedgerRow.Select).ToListAsync(ct);
+        if (after is (var at, var id)) entries = entries.Where(e => e.CreatedAt <= at && (e.CreatedAt < at || e.Id.CompareTo(id) < 0)); // leading bound first: Postgres seeks the index
+
+        var page = await entries.OrderByDescending(e => e.CreatedAt).ThenByDescending(e => e.Id).Take(size + 1).Select(LedgerRow.Select).ToListAsync(ct);
         var response = new GetLedgerResponse();
-        response.Entries.AddRange(page.Select(ToView));
+        if (page.Count > size) response.NextPageToken = PageToken.Encode("ledger", page[size - 1].CreatedAt, page[size - 1].Id);
+        response.Entries.AddRange(page.Take(size).Select(ToView));
         return response;
     }
 
@@ -92,13 +101,19 @@ public sealed partial class WarehouseService
         });
     }
 
-    /// <summary>R19: <c>page</c> 0 is 1, <c>page_size</c> 0 is 50 and at most 100. Returns the row offset (capped at <c>int.MaxValue</c>, past any real table) and the page size.</summary>
-    private static (int Skip, int Take) Paging(int page, int pageSize)
+    /// <summary>R19: <c>page_size</c> 0 is 50 and at most 100.</summary>
+    private static int PageSize(int pageSize) =>
+        pageSize is < 0 or > MaxPageSize ? throw InventoryErrors.Validation("page_size", $"The page size is 1 to {MaxPageSize}.") : pageSize == 0 ? DefaultPageSize : pageSize;
+
+    /// <summary>The last row's key a <c>page_token</c> of the list <paramref name="tag"/> carries; null for the first page.</summary>
+    private static T1? After<T1>(string token, string tag) where T1 : struct => token == "" ? null : Decode(() => PageToken.Decode<T1>(token, tag));
+
+    private static (T1, T2)? After<T1, T2>(string token, string tag) => token == "" ? null : Decode(() => PageToken.Decode<T1, T2>(token, tag));
+
+    private static T Decode<T>(Func<T> decode)
     {
-        if (page < 0) throw InventoryErrors.Validation("page", "The page must not be negative.");
-        if (pageSize is < 0 or > MaxPageSize) throw InventoryErrors.Validation("page_size", $"The page size is 1 to {MaxPageSize}.");
-        var size = pageSize == 0 ? DefaultPageSize : pageSize;
-        return ((int)Math.Min((Math.Max(page, 1) - 1L) * size, int.MaxValue), size);
+        try { return decode(); }
+        catch (InvalidPageTokenException) { throw InventoryErrors.Validation("page_token", PageToken.InvalidMessage); }
     }
 
     private static V1.LedgerEntry ToView(LedgerRow e) => new()

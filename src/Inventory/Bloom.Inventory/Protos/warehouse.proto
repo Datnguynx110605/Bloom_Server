@@ -69,17 +69,21 @@ message AdjustStockResponse {
 }
 
 // `page` 0 = 1; `page_size` 0 = 50, 1 to 100. `available_at_most` >= 0 (0 = sold out).
+// `page_size` 0 = 50, 1 to 100; `page_token` is the `next_page_token` of the previous page, "" for the first.
 message ListStockLevelsRequest {
   optional string product_id = 1;
   repeated string sku_ids = 2;
   optional int32 available_at_most = 3;
   optional bool has_backorders = 4;
-  int32 page = 5;
+  reserved 5;
+  reserved "page";
   int32 page_size = 6;
+  string page_token = 7;
 }
 
 message ListStockLevelsResponse {
   repeated StockLevel items = 1;
+  string next_page_token = 2;
 }
 
 // `backordered` is the sum of the SKU's `backordered` allocation quantities.
@@ -98,17 +102,20 @@ message StockLevel {
   google.protobuf.Timestamp updated_at = 12;
 }
 
-// `from` inclusive, `to` exclusive; both optional.
+// `from` inclusive, `to` exclusive; both optional. `page_size` 0 = 50, 1 to 100; `page_token` is the `next_page_token` of the previous page, "" for the first.
 message GetLedgerRequest {
   string sku_id = 1;
   google.protobuf.Timestamp from = 2;
   google.protobuf.Timestamp to = 3;
-  int32 page = 4;
+  reserved 4;
+  reserved "page";
   int32 page_size = 5;
+  string page_token = 6;
 }
 
 message GetLedgerResponse {
   repeated LedgerEntry entries = 1;
+  string next_page_token = 2;
 }
 
 // One `stock_ledger` row (02-inventory §4.6).
