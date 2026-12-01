@@ -43,7 +43,7 @@ Also decided (Claude's calls, owner did not object):
 - **Stay live, never cached:** `GetPricing` (CR-02), `GetSku`, `LockSkuForStock` as a read, `GetAvailability`, `ReserveStock`, `HoldAllocation`, `HasUnsettledOrders`, waiting-room join/status, idempotency lookups. They keep business invariants.
 - **Nothing derived from `now()` is frozen** in a cached value. The one exception is fulfillment `GetCoverage`: the entry's TTL is capped at `ends_at − now`, so an `active` coverage expires from the cache before it turns `expired`.
 - **`GetCart` caches the cart rows only.** Prices and availability come live from catalog and inventory on every call (CHK-R18).
-- **A failed read is a miss that also skips the set.** Redis connection options are catalog's: `AbortOnConnectFail = false`, 1 s connect, async and sync timeouts, so a slow Redis costs at most about 1 s before the Postgres fallback.
+- **A failed read is a miss that also skips the set.** Redis connection options are catalog's: `AbortOnConnectFail = false`, 1 s connect, async and sync timeouts, so a read waits at most about 1 s for the `GET` before the Postgres fallback. The `SET` after a miss is fire-and-forget: the response does not wait for it.
 - **Paged lists use one hash per list owner,** field = canonical request. One `DEL` clears every page. The hash TTL is set only when the hash is created (`EXPIRE … NX`), so a hot hash still expires within its TTL and D2's bound holds. Variants with different TTLs use separate keys.
 - **Invalidation runs after commit.** Inside an explicit transaction the delete is queued on the DbContext's after-commit actions; a lone statement deletes right after it returns. Both run from API and worker.
 - **No `maxmemory` or eviction-policy change** on any instance. Every key has a TTL, so size is bounded by traffic within one TTL, and an eviction policy could evict auth or waiting-room keys that share the instance.
@@ -58,6 +58,7 @@ Mechanism and per-service keys: [00-reliability §7.8](../../low-level-design/00
 | R1 | No Redis is added to `deploy/compose` (its one shared `redis` has no per-service entries). `order-redis`, `inventory-redis`, `fulfillment-redis` are added to `deploy/loadtest` (where every `<service>-redis` lives) and `deploy/e2e` (CPU-cap reset). | The dev compose file does not follow the one-Redis-per-service shape. |
 | R2 | Catalog's DbContext does not implement `IAfterCommitContext`. The existing `CacheInvalidation` collector and its commit interceptor delete the new keys. | Same after-commit semantics, no second mechanism. |
 | R5 | Launch's DbContext does not implement `IAfterCommitContext`. Every `launches` writer already calls `StateCache.Drop` after its commit; that call is now fire-and-forget and also deletes the admin list key. `CreateLaunch` (no explicit transaction) calls it after `SaveChanges`. | Every writer already had that call site. |
+| R3 | `catalog_read_seconds` moved from meter `Bloom.Catalog` to the shared meter (`BloomMetrics.MeterName`). | One meter for every service's read histogram. Metric name and tags are unchanged; the OTLP instrumentation-scope label changes. |
 | R6 | Launch keeps its own Redis options (`BacklogPolicy.FailFast`, default timeouts), not catalog's. | It serves the waiting-room hot path (about 20k reads/s); FailFast already makes a down Redis fail at once, so the admin-list fallback is fast. |
 
 ## Pros and cons of the options
@@ -80,6 +81,7 @@ Mechanism and per-service keys: [00-reliability §7.8](../../low-level-design/00
 - ❌ Reads of a cached view can be stale by up to its TTL after a missed or lost delete, and after the D2 race.
 - ❌ Order, inventory and fulfillment now need a Redis (`<Service>:Redis` is required in API and worker mode), as does identity's worker.
 - ❌ Writers must name the keys they change. A new writer of a cached table that forgets this is a stale-read bug, not a failure.
+- ⚠️ `BloomRedis.Connect` applies 1 s connect, sync and async timeouts to the whole multiplexer. In identity (sign-in counters, MFA challenges, TOTP replay) and notification (tickets, disconnect pub/sub) the non-cache Redis calls now also time out at 1 s (before: library defaults, 5 s).
 - ⚠️ The staff read views `AdminListProducts`, `AdminGetProduct`, `AdminListReviews` are now cached (D4), so a staff member can see a change up to 10 min late if a delete is lost.
 - ⚠️ The 90-day notification purge does not delete keys; an aged-out notification can show for up to 60 s.
 
