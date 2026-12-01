@@ -26,7 +26,7 @@ public sealed partial class StaffService
     {
         Caller.From(context).RequireStaff(Caller.OrderStaff);
         var size = Inputs.PageSize(request.PageSize);
-        var after = Inputs.After(request.PageToken, "orders.search");
+        var after = Inputs.After(request.PageToken, Views.SearchOrdersTag);
         var account = request.HasAccountId ? Inputs.Id(request.AccountId, "account_id") : (Guid?)null;
         if (request.HasStatus && !OrderStatuses.All.Contains(request.Status)) throw OrderErrors.Validation("status", "status must be an order status.");
 
@@ -34,7 +34,7 @@ public sealed partial class StaffService
         if (request.HasNumber) query = query.Where(o => o.Number == request.Number);
         if (account is { } a) query = query.Where(o => o.AccountId == a);
         if (request.HasStatus) query = query.Where(o => o.Status == request.Status);
-        return await Views.OrderPageAsync(query, after, size, "orders.search", context.CancellationToken);
+        return await Views.OrderPageAsync(query, after, size, Views.SearchOrdersTag, context.CancellationToken);
     }
 
     public override async Task<Api.Order> SupportCancelOrder(SupportCancelOrderRequest request, ServerCallContext context)

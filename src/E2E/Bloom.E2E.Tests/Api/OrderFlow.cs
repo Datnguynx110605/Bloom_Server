@@ -83,7 +83,7 @@ internal static class OrderFlow
                     var body = await admin.Http.GetJsonAsync($"/api/admin/fulfillment/tasks?status={status}&pageSize=100&pageToken={Uri.EscapeDataString(token)}");
                     var task = Items(body).Where(t => Text(t, "orderId") == orderId).Cast<JsonElement?>().FirstOrDefault();
                     if (task is not null) return task;
-                    token = body.TryGetProperty("nextPageToken", out var next) ? next.GetString()! : ""; // the last page has none
+                    token = body.TryGetProperty("nextPageToken", out var next) ? next.GetString()! : ""; // the last page's token is empty
                     if (token == "") break;
                 }
                 return null;

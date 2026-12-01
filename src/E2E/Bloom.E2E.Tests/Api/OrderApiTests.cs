@@ -642,7 +642,7 @@ public sealed class OrderApiTests
         Assert.Equal(Text(newer, "orderId"), Text(Assert.Single(Items(firstPage, "items")), "id"));
         var secondPage = await customer.Http.GetJsonAsync($"/api/orders?pageSize=1&pageToken={Uri.EscapeDataString(Text(firstPage, "nextPageToken"))}");
         Assert.Equal(Text(older, "orderId"), Text(Assert.Single(Items(secondPage, "items")), "id"));
-        Assert.False(secondPage.TryGetProperty("nextPageToken", out _)); // the last page has no token
+        Assert.Equal("", Text(secondPage, "nextPageToken")); // the last page has an empty token
         Assert.Empty(Items(await stranger.Http.GetJsonAsync("/api/orders"), "items"));
 
         await (await stranger.Http.SendAsync(HttpMethod.Get, $"/api/orders/{Text(older, "orderId")}")).ExpectErrorAsync(404, "NOT_FOUND"); // another customer's order

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
 using Bloom.Catalog.Caching;
 using Bloom.Catalog.Context;
 using Bloom.Catalog.Data;
@@ -164,20 +163,15 @@ public sealed class PublicService(CatalogDbContext db, CatalogCache cache, ReadC
     private static object?[]? DecodeAfter(string token, string sort, bool ranked)
     {
         if (token == "") return null;
-        var tag = $"search:{sort}";
-        try
+        System.Type[] types = sort switch
         {
-            return sort switch
-            {
-                "price_asc" or "price_desc" => Values(PageToken.Decode<long?, Guid>(token, tag)),
-                "rating" => Values(PageToken.Decode<int, int, Guid>(token, tag)),
-                "relevance" when ranked => Values(PageToken.Decode<float, DateTimeOffset?, Guid>(token, tag)),
-                _ => Values(PageToken.Decode<DateTimeOffset?, Guid>(token, tag)),
-            };
-        }
+            "price_asc" or "price_desc" => [typeof(long?), typeof(Guid)],
+            "rating" => [typeof(int), typeof(int), typeof(Guid)],
+            "relevance" when ranked => [typeof(float), typeof(DateTimeOffset?), typeof(Guid)],
+            _ => [typeof(DateTimeOffset?), typeof(Guid)],
+        };
+        try { return PageToken.Decode(token, $"search:{sort}", types); }
         catch (InvalidPageTokenException) { throw CatalogErrors.Validation("page_token", PageToken.InvalidMessage); }
-
-        static object?[] Values(ITuple keys) => [.. Enumerable.Range(0, keys.Length).Select(i => keys[i])];
     }
 
     /// <summary>
@@ -188,22 +182,22 @@ public sealed class PublicService(CatalogDbContext db, CatalogCache cache, ReadC
     private static string SeekAfter(string sort, string tsquery, object?[] after, Func<object, string> p)
     {
         string? V(int i) => after[i] is { } value ? p(value) : null;
-        (string Sql, bool Desc, bool Nullable, string? Value)[] keys = sort switch
+        (string Sql, bool Nullable, string? Value)[] keys = sort switch
         {
             // The ratio is null when the count is 0, as the column's is.
-            "rating" => [("p.rating_sum::numeric / NULLIF(p.rating_count, 0)", true, true, (int)after[1]! == 0 ? null : $"{p(after[0]!)}::numeric / NULLIF({p(after[1]!)}, 0)"),
-                ("p.rating_count", true, false, V(1))],
-            _ => [($"ts_rank_cd(p.search_vector, {tsquery})", true, false, V(0)), ("p.published_at", true, true, V(1))],
+            "rating" => [("p.rating_sum::numeric / NULLIF(p.rating_count, 0)", true, (int)after[1]! == 0 ? null : $"{p(after[0]!)}::numeric / NULLIF({p(after[1]!)}, 0)"),
+                ("p.rating_count", false, V(1))],
+            _ => [($"ts_rank_cd(p.search_vector, {tsquery})", false, V(0)), ("p.published_at", true, V(1))],
         };
         return After(0);
 
         string After(int i)
         {
             if (i == keys.Length) return $"p.id > {p(after[^1]!)}";
-            var (sql, desc, nullable, v) = keys[i];
+            var (sql, nullable, v) = keys[i];
             return v is null
                 ? $"({sql} IS NULL AND {After(i + 1)})"
-                : $"({sql} {(desc ? "<" : ">")} {v} OR ({sql} = {v} AND {After(i + 1)}){(nullable ? $" OR {sql} IS NULL" : "")})";
+                : $"({sql} < {v} OR ({sql} = {v} AND {After(i + 1)}){(nullable ? $" OR {sql} IS NULL" : "")})";
         }
     }
 

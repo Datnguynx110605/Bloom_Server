@@ -95,4 +95,13 @@ public class PageTokenTests
     [Fact]
     public void Encode_rejects_unsupported_type() =>
         Assert.Throws<ArgumentException>(() => PageToken.Encode("t", "text"));
+
+    [Fact]
+    public void Untyped_decode_round_trips_and_refuses_a_wrong_type()
+    {
+        var token = PageToken.Encode("t", null, Id);
+        Assert.Equal([null, Id], PageToken.Decode(token, "t", typeof(long?), typeof(Guid)));
+        Assert.Throws<InvalidPageTokenException>(() => PageToken.Decode(token, "t", typeof(long), typeof(Guid)));
+        Assert.Throws<InvalidPageTokenException>(() => PageToken.Decode(PageToken.Encode("t", 5L, Id), "t", typeof(int), typeof(Guid)));
+    }
 }

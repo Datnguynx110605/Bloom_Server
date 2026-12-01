@@ -46,23 +46,24 @@ public static class PageToken
 
     public static T1 Decode<T1>(string token, string tag)
     {
-        var v = Parse(token, tag, typeof(T1));
+        var v = Decode(token, tag, typeof(T1));
         return (T1)v[0]!;
     }
 
     public static (T1, T2) Decode<T1, T2>(string token, string tag)
     {
-        var v = Parse(token, tag, typeof(T1), typeof(T2));
+        var v = Decode(token, tag, typeof(T1), typeof(T2));
         return ((T1)v[0]!, (T2)v[1]!);
     }
 
     public static (T1, T2, T3) Decode<T1, T2, T3>(string token, string tag)
     {
-        var v = Parse(token, tag, typeof(T1), typeof(T2), typeof(T3));
+        var v = Decode(token, tag, typeof(T1), typeof(T2), typeof(T3));
         return ((T1)v[0]!, (T2)v[1]!, (T3)v[2]!);
     }
 
-    private static object?[] Parse(string token, string tag, params Type[] types)
+    /// <summary>The untyped form of <c>Decode&lt;…&gt;</c>, for a list whose key types depend on the request; <c>Nullable&lt;&gt;</c> types accept a null key.</summary>
+    public static object?[] Decode(string token, string tag, params Type[] types)
     {
         try
         {
@@ -87,7 +88,6 @@ public static class PageToken
                 if (type == typeof(DateTimeOffset) && kind == Timestamp)
                 {
                     var ticks = BinaryPrimitives.ReadInt64BigEndian(at);
-                    if (ticks is < 0 or > 3155378975999999999L) throw new InvalidPageTokenException(); // DateTime.MaxValue.Ticks
                     values[n] = new DateTimeOffset(ticks, TimeSpan.Zero);
                     pos += 8;
                 }

@@ -43,6 +43,9 @@ internal sealed record SettingsRow(long ExpressFeeCents, long Version, Guid? Upd
 /// <summary>Projection-row to proto mapping for the Cart and staff APIs.</summary>
 public static class Views
 {
+    /// <summary>Token tags of the two order lists; the same constant reads and writes a list's token.</summary>
+    public const string MyOrdersTag = "orders.mine", SearchOrdersTag = "orders.search";
+
     /// <summary>
     /// The account's cart with each line's current catalog price and flags (spec §4). Prices are never stored. <c>UNAVAILABLE</c> when the catalog fails;
     /// when inventory fails <c>out_of_stock</c> is left out.
