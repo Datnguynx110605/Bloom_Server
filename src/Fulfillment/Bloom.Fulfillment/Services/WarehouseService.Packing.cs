@@ -1,3 +1,4 @@
+using Bloom.Fulfillment.Caching;
 using Bloom.Fulfillment.Contracts;
 using Bloom.Fulfillment.Context;
 using Bloom.Fulfillment.Data;
@@ -5,6 +6,7 @@ using Bloom.Fulfillment.Domain;
 using Bloom.Fulfillment.Errors;
 using Bloom.Fulfillment.Observability;
 using Bloom.Fulfillment.V1;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Concurrency;
 using Bloom.Shared.Idempotency;
 using Bloom.Shared.Messaging;
@@ -20,7 +22,7 @@ namespace Bloom.Fulfillment.Services;
 /// <summary>05-fulfillment §3 component <c>Warehouse API</c>, packing (§6.2). Role first (plan R7), then validation (R10), then state (R9). Scans call inventory first, outside any transaction (spec §7).</summary>
 public sealed partial class WarehouseService(
     FulfillmentDbContext db, ConcurrentUpdates updates, InventoryCalls inventory, Audit audit, OutboxWriter outbox, FulfillmentMetrics metrics,
-    IdempotencyGuard guard, RefundEngine refunds, Failures failures, Handover handover) : FulfillmentWarehouse.FulfillmentWarehouseBase
+    IdempotencyGuard guard, RefundEngine refunds, Failures failures, Handover handover, ReadCache reads, FulfillmentCache cache) : FulfillmentWarehouse.FulfillmentWarehouseBase
 {
     public override async Task<ListPackTasksResponse> ListPackTasks(ListPackTasksRequest request, ServerCallContext context)
     {
@@ -28,10 +30,14 @@ public sealed partial class WarehouseService(
         var (skip, take) = Inputs.Paging(request.Page, request.PageSize);
         if (request.HasStatus && !TaskStatuses.All.Contains(request.Status)) throw FulfillmentErrors.Validation("status", "Not a pack task status.");
 
-        var tasks = db.PackTasks.AsNoTracking().Where(p => !p.CancelledBeforeArrival);
-        if (request.HasStatus) tasks = tasks.Where(p => p.Status == request.Status);
-        var page = await tasks.OrderBy(p => p.CreatedAt).ThenBy(p => p.Id).Skip(skip).Take(take).Select(PackTaskRow.Select).ToListAsync(context.CancellationToken);
-        return new ListPackTasksResponse { Items = { await Views.PackTasksAsync(db, page, context.CancellationToken) } };
+        var ct = context.CancellationToken;
+        return await reads.GetOrLoadFieldAsync("list_pack_tasks", CacheKeys.PackTasks, $"{(request.HasStatus ? request.Status : "")}:{skip}:{take}", ListPackTasksResponse.Parser, ReadCache.Shared, async () =>
+        {
+            var tasks = db.PackTasks.AsNoTracking().Where(p => !p.CancelledBeforeArrival);
+            if (request.HasStatus) tasks = tasks.Where(p => p.Status == request.Status);
+            var page = await tasks.OrderBy(p => p.CreatedAt).ThenBy(p => p.Id).Skip(skip).Take(take).Select(PackTaskRow.Select).ToListAsync(ct);
+            return new ListPackTasksResponse { Items = { await Views.PackTasksAsync(db, page, ct) } };
+        });
     }
 
     /// <summary>R9: versioned <c>pending → packing</c> under the task's row lock. <c>packing-started</c> only for order tasks (owner item 5).</summary>
@@ -41,6 +47,7 @@ public sealed partial class WarehouseService(
         var taskId = Inputs.Id(request.TaskId, "task_id");
         var ct = context.CancellationToken;
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        cache.DropPackTasks(db);
 
         var task = await TaskAsync(taskId, TaskStatuses.Pending, forUpdate: true, ct);
         var now = await db.Database.NowAsync(ct);
@@ -71,6 +78,7 @@ public sealed partial class WarehouseService(
         var scanned = await ScannedAsync(taskId, ct);
         if (!AlreadyScanned(scanned, line, serial))
         {
+            cache.DropPackTasks(db);
             db.PackTaskSerials.Add(new PackTaskSerial { TaskId = taskId, Serial = serial, LineNo = line.LineNo, Seq = scanned.Select(s => s.Seq).DefaultIfEmpty().Max() + 1, ScannedAt = await db.Database.NowAsync(ct) });
             audit.Record(caller.UserId, caller.Role!, "fulfillment.scan-serial", "pack_task", taskId.ToString(), new { lineNo = line.LineNo, serial });
             await db.SaveChangesAsync(ct);
@@ -94,6 +102,7 @@ public sealed partial class WarehouseService(
         await TaskAsync(taskId, TaskStatuses.Packing, forUpdate: true, ct);
         if (await db.Database.ExecuteSqlAsync($"DELETE FROM pack_task_serials WHERE task_id = {taskId} AND serial = {serial}", ct) == 1)
         {
+            cache.DropPackTasks(db);
             audit.Record(caller.UserId, caller.Role!, "fulfillment.unassign-serial", "pack_task", taskId.ToString(), new { serial });
             await db.SaveChangesAsync(ct);
         }
@@ -118,6 +127,7 @@ public sealed partial class WarehouseService(
         await TaskAsync(taskId, TaskStatuses.Packing, forUpdate: true, ct);
         if (!ReplaceDone(await ScannedAsync(taskId, ct), oldSerial, newSerial))
         {
+            cache.DropPackTasks(db);
             await db.Database.ExecuteSqlAsync($"UPDATE pack_task_serials SET serial = {newSerial}, scanned_at = now() WHERE task_id = {taskId} AND serial = {oldSerial}", ct);
             audit.Record(caller.UserId, caller.Role!, "fulfillment.replace-serial", "pack_task", taskId.ToString(), new { oldSerial, newSerial });
             await db.SaveChangesAsync(ct);
@@ -133,6 +143,7 @@ public sealed partial class WarehouseService(
         var taskId = Inputs.Id(request.TaskId, "task_id");
         var ct = context.CancellationToken;
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        cache.DropPackTasks(db);
 
         var task = await TaskAsync(taskId, TaskStatuses.Packing, forUpdate: true, ct);
         var lines = await db.PackTaskLines.AsNoTracking().Where(l => l.TaskId == taskId).ToListAsync(ct);
@@ -152,13 +163,20 @@ public sealed partial class WarehouseService(
         if (task.Kind == TaskKinds.Reship)
             await MoveCoveragesAsync(task.OrderId, taskId, scanned, ct);
         else
+        {
+            var coveredSerials = new List<string>();
             foreach (var plan in lines.Where(l => l.Kind == LineKinds.WarrantyPlan))
                 foreach (var covered in scanned.Where(s => s.LineNo == plan.ParentLineNo).OrderBy(s => s.Seq).Take(plan.Quantity))
+                {
                     db.WarrantyCoverages.Add(new WarrantyCoverage
                     {
                         Id = Guid.CreateVersion7(), OrderId = task.OrderId, PlanLineNo = plan.LineNo, DeviceLineNo = covered.LineNo, Serial = covered.Serial,
                         CoverageMonths = plan.CoverageMonths!.Value, Status = CoverageStatuses.PendingDelivery,
                     });
+                    coveredSerials.Add(covered.Serial);
+                }
+            cache.DropCoverage(db, coveredSerials);
+        }
         audit.Record(caller.UserId, caller.Role!, "fulfillment.complete-packing", "pack_task", taskId.ToString(), new { shipmentId = shipment.Id });
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
@@ -180,6 +198,7 @@ public sealed partial class WarehouseService(
             var rank = earlier.Count(s => s.TaskId == held.TaskId && s.LineNo == held.LineNo && s.Seq < held.Seq);
             var serial = scanned.Where(s => s.LineNo == held.LineNo).OrderBy(s => s.Seq).ElementAt(rank).Serial;
             await db.Database.ExecuteSqlAsync($"UPDATE warranty_coverages SET serial = {serial} WHERE id = {coverage.Id} AND status = {CoverageStatuses.PendingDelivery}", ct);
+            cache.DropCoverage(db, [coverage.Serial, serial]);
         }
     }
 

@@ -59,6 +59,7 @@ public sealed class CustomerService(
         var review = await LockMineAsync(productId, caller.UserId, ct); // no product visibility check: a review can always be deleted
         await db.Reviews.Where(r => r.Id == review.Id).ExecuteDeleteAsync(ct);
         if (review.Status == ReviewStatuses.Visible) await ChangeRatingAsync(db, invalidation, productId, -review.Rating, -1, ct);
+        invalidation.Product(productId); // a hidden review is in the staff list and in its author's page, but changes no rating
         await tx.CommitAsync(ct);
         metrics.Review("delete");
         return new Empty();
@@ -97,6 +98,7 @@ public sealed class CustomerService(
         review.Rating = (short)rating;
         review.Text = text;
         review.UpdatedAt = now;
+        invalidation.Product(productId); // a text-only edit or a hidden review changes no rating, but the review lists show it
         if (review.Status == ReviewStatuses.Visible && delta != 0) await ChangeRatingAsync(db, invalidation, productId, delta, 0, ct);
         return (review, "edit");
     }

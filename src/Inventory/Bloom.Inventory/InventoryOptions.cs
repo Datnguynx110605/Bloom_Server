@@ -7,6 +7,7 @@ public sealed class InventoryOptions
     /// <summary>Connection string of the app role. Migrations run as the database owner, outside the app (plan R2).</summary>
     public string Database { get; set; } = "";
     public string RabbitMq { get; set; } = "";
+    public string Redis { get; set; } = "";
     /// <summary>Absolute URL of catalog's gRPC endpoint.</summary>
     public string Catalog { get; set; } = "";
 
@@ -19,6 +20,7 @@ public sealed class InventoryOptions
             throw Bad("Inventory:Mode", $"must be 'api' or 'worker', not '{Mode}'");
         Require("Inventory:Database", Database);
         Require("Inventory:RabbitMq", RabbitMq);
+        Require("Inventory:Redis", Redis);
         Require("Inventory:Catalog", Catalog);
         if (!Uri.TryCreate(Catalog, UriKind.Absolute, out _)) throw Bad("Inventory:Catalog", "must be an absolute URL");
     }

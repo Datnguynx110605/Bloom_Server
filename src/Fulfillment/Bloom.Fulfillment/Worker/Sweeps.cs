@@ -1,3 +1,4 @@
+using Bloom.Fulfillment.Caching;
 using Bloom.Fulfillment.Contracts;
 using Bloom.Fulfillment.Data;
 using Bloom.Fulfillment.Domain;
@@ -75,19 +76,20 @@ public sealed class Sweeps(IServiceScopeFactory scopes, TimeProvider clock, Fulf
                 var db = scope.ServiceProvider.GetRequiredService<FulfillmentDbContext>();
                 await using var tx = await db.Database.BeginTransactionAsync(ct);
                 await db.Database.ExecuteSqlAsync($"SELECT 1 FROM shipments WHERE return_request_id = {id} AND direction = {Directions.Return} FOR UPDATE", ct); // waits for the label worker
-                var orderId = (await db.Database.SqlQuery<Guid>($"""
+                var expired = (await db.Database.SqlQuery<ReturnOwner>($"""
                     UPDATE return_requests SET status = {ReturnStatuses.Expired}, version = version + 1, updated_at = now()
                     WHERE id = {id} AND status = ANY({open}) AND expires_at < now()
                       AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.return_request_id = {id} AND s.direction = {Directions.Return} AND s.status = ANY({scanned}))
-                    RETURNING order_id AS "Value"
+                    RETURNING order_id AS "OrderId", account_id AS "AccountId"
                     """).ToListAsync(ct)).SingleOrDefault();
-                if (orderId == Guid.Empty) continue; // moved on since the scan
+                if (expired is null) continue; // moved on since the scan
+                scope.ServiceProvider.GetRequiredService<FulfillmentCache>().DropReturns(db, expired.AccountId);
                 await db.Database.ExecuteSqlAsync($"""
                     UPDATE shipments
                     SET status = CASE WHEN status = {ShipmentStatuses.LabelReady} THEN {ShipmentStatuses.VoidPending} ELSE {ShipmentStatuses.Voided} END, version = version + 1
                     WHERE return_request_id = {id} AND direction = {Directions.Return} AND status IN ({ShipmentStatuses.LabelPending}, {ShipmentStatuses.LabelReady})
                     """, ct);
-                scope.ServiceProvider.GetRequiredService<OutboxWriter>().PublishEvent(FulfillmentMessages.ReturnClosed, new ReturnClosedV1(orderId, id, "expired"));
+                scope.ServiceProvider.GetRequiredService<OutboxWriter>().PublishEvent(FulfillmentMessages.ReturnClosed, new ReturnClosedV1(expired.OrderId, id, "expired"));
                 await db.SaveChangesAsync(ct);
                 await tx.CommitAsync(ct);
             }

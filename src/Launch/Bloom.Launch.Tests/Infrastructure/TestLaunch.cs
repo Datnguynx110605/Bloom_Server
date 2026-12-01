@@ -3,6 +3,9 @@ using Bloom.Launch.Contracts;
 using Bloom.Launch.Data;
 using Bloom.Launch.WaitingRoom;
 using Bloom.Launch.Worker;
+using Grpc.AspNetCore.Server;
+using Grpc.Core;
+using Grpc.Core.Interceptors;
 using Grpc.Net.Client;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
@@ -22,6 +25,9 @@ public sealed class TestLaunchOptions
 
     /// <summary>Reuses this database (for example an API host and a worker host on one database) instead of creating one.</summary>
     public string? ConnectionString { get; set; }
+
+    /// <summary>Reuses this Redis database (for example an API host and a worker host that share rooms) instead of taking the next free one.</summary>
+    public int? RedisDatabase { get; set; }
 
     /// <summary>Uses this catalog double instead of a new one, so a test can script it before the host starts.</summary>
     public FakeCatalog? Catalog { get; set; }
@@ -70,8 +76,10 @@ public sealed class TestLaunch : IAsyncDisposable
     /// <summary>The connection string of the database (the app connects as its owner, plan R2).</summary>
     public required string ConnectionString { get; init; }
 
-    /// <summary>The run's Redis, from the test side.</summary>
+    /// <summary>The host's own logical Redis database, from the test side.</summary>
     public required IDatabase Redis { get; init; }
+
+    public int RedisDatabase => Redis.Database;
 
     public IServiceProvider Services => _app.Services;
 
@@ -87,7 +95,7 @@ public sealed class TestLaunch : IAsyncDisposable
         var commands = new CommandCounter();
         var catalog = options.Catalog ?? await FakeCatalog.StartAsync();
 
-        var config = DefaultConfig(connectionString, containers.RabbitMqUri, containers.RedisConnectionString, catalog.Address.ToString());
+        var config = DefaultConfig(connectionString, containers.RabbitMqUri, containers.RedisConnectionString(options.RedisDatabase ?? containers.NextRedisDatabase()), catalog.Address.ToString());
         config["Launch:Mode"] = options.Mode;
         foreach (var (key, value) in options.Config) config[key] = value;
 
@@ -98,6 +106,7 @@ public sealed class TestLaunch : IAsyncDisposable
             b.Services.AddSingleton<TimeProvider>(clock); // registered first, so the app's TryAdd keeps it
             b.Services.AddSingleton<ILoggerProvider>(logs);
             b.Services.ConfigureDbContext<LaunchDbContext>(o => o.AddInterceptors(commands));
+            b.Services.Configure<GrpcServiceOptions>(o => o.Interceptors.Add<CacheSettleInterceptor>());
         });
         if (fresh)
         {
@@ -120,7 +129,7 @@ public sealed class TestLaunch : IAsyncDisposable
             Commands = commands,
             Catalog = catalog,
             ConnectionString = connectionString,
-            Redis = containers.Redis.GetDatabase(),
+            Redis = containers.Redis.GetDatabase(ConfigurationOptions.Parse(config["Launch:Redis"]!).DefaultDatabase ?? 0),
         };
     }
 
@@ -164,12 +173,29 @@ public sealed class TestLaunch : IAsyncDisposable
         return await TickPacedAsync(launch);
     }
 
-    public Task<AdmissionResult> TickPacedAsync(Guid launch) =>
-        Services.GetRequiredService<AdmissionWorker>().TickLaunchAsync(launch, TestContext.Current.CancellationToken);
+    public async Task<AdmissionResult> TickPacedAsync(Guid launch)
+    {
+        try { return await Services.GetRequiredService<AdmissionWorker>().TickLaunchAsync(launch, TestContext.Current.CancellationToken); }
+        finally { await CacheSettledAsync(); }
+    }
 
-    public Task RunAdmissionAsync() => Services.GetRequiredService<AdmissionWorker>().RunOnceAsync(TestContext.Current.CancellationToken);
+    public async Task RunAdmissionAsync()
+    {
+        try { await Services.GetRequiredService<AdmissionWorker>().RunOnceAsync(TestContext.Current.CancellationToken); }
+        finally { await CacheSettledAsync(); }
+    }
 
-    public Task RunSchedulerAsync() => Services.GetRequiredService<StageScheduler>().RunOnceAsync(TestContext.Current.CancellationToken);
+    public async Task RunSchedulerAsync()
+    {
+        try { await Services.GetRequiredService<StageScheduler>().RunOnceAsync(TestContext.Current.CancellationToken); }
+        finally { await CacheSettledAsync(); }
+    }
+
+    /// <summary>
+    /// Cache deletes are fire-and-forget on the host's connection. A PING on that connection returns only after every command sent before it
+    /// ran, so a test that reads Redis through its own connection afterwards sees the deletes.
+    /// </summary>
+    public Task CacheSettledAsync() => CacheSettleInterceptor.SettleAsync(Services.GetRequiredService<IConnectionMultiplexer>());
 
     public Task RunMonitorAsync() => Services.GetRequiredService<StuckHoldMonitor>().RunOnceAsync(TestContext.Current.CancellationToken);
 
@@ -181,6 +207,22 @@ public sealed class TestLaunch : IAsyncDisposable
         _channel.Dispose();
         await _app.DisposeAsync();
         if (_ownsCatalog) await Catalog.DisposeAsync();
+    }
+}
+
+/// <summary>Settles the fire-and-forget cache deletes of an RPC before its response returns, so a test reads the keys it left behind.</summary>
+public sealed class CacheSettleInterceptor(IConnectionMultiplexer redis) : Interceptor
+{
+    public static async Task SettleAsync(IConnectionMultiplexer redis)
+    {
+        try { await redis.GetDatabase().PingAsync(); }
+        catch (Exception e) when (e is RedisException or TimeoutException) { } // Redis is down: no delete is pending
+    }
+
+    public override async Task<TResponse> UnaryServerHandler<TRequest, TResponse>(TRequest request, ServerCallContext context, UnaryServerMethod<TRequest, TResponse> continuation)
+    {
+        try { return await continuation(request, context); }
+        finally { await SettleAsync(redis); }
     }
 }
 

@@ -7,6 +7,7 @@ using Bloom.Catalog.Observability;
 using Bloom.Catalog.Storage;
 using Bloom.Catalog.Validation;
 using Bloom.Catalog.V1;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Concurrency;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
@@ -19,7 +20,7 @@ namespace Bloom.Catalog.Services;
 /// <summary>LLD 08-catalog §3 component <c>Admin API</c>, split by area into partial files.</summary>
 public sealed partial class AdminService(
     CatalogDbContext db, Audit audit, CacheInvalidation invalidation, ConcurrentUpdates concurrent,
-    ProductDerived derived, MarkdownRenderer markdown, ImageStore imageStore, CatalogMetrics metrics) : CatalogAdmin.CatalogAdminBase
+    ProductDerived derived, MarkdownRenderer markdown, ImageStore imageStore, CatalogMetrics metrics, ReadCache reads) : CatalogAdmin.CatalogAdminBase
 {
     private const string SlugIndex = "ux_categories_slug";
 

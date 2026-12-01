@@ -1,6 +1,8 @@
+using Bloom.Order.Caching;
 using Bloom.Order.Contracts;
 using Bloom.Order.Data;
 using Bloom.Order.Errors;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Messaging;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query;
@@ -14,11 +16,12 @@ public sealed record Actor(string Type, Guid? Id)
 }
 
 /// <summary>The one place an order's status changes (plan R8, spec §7): a guarded update and its history row (ORD-R04) in the caller's transaction.</summary>
-public sealed class Transitions(OrderDbContext db, OutboxWriter outbox)
+public sealed class Transitions(OrderDbContext db, OutboxWriter outbox, ReadCache reads)
 {
     internal sealed class Current
     {
         public string Status { get; set; } = "";
+        public Guid AccountId { get; set; }
         public long Version { get; set; }
         public DateTimeOffset Now { get; set; }
     }
@@ -35,20 +38,21 @@ public sealed class Transitions(OrderDbContext db, OutboxWriter outbox)
         if (db.Database.CurrentTransaction is null)
             throw new InvalidOperationException("A status change and its history row commit together: open a transaction first.");
 
-        var current = (await db.Database.SqlQuery<Current>($"SELECT status AS \"Status\", version AS \"Version\", now() AS \"Now\" FROM orders WHERE id = {orderId} FOR UPDATE").ToListAsync(ct)).SingleOrDefault();
+        var current = (await db.Database.SqlQuery<Current>($"SELECT status AS \"Status\", account_id AS \"AccountId\", version AS \"Version\", now() AS \"Now\" FROM orders WHERE id = {orderId} FOR UPDATE").ToListAsync(ct)).SingleOrDefault();
         if (current is null || !from.Contains(current.Status)) return false;
         if (version is { } expected && expected != current.Version)
             throw OrderErrors.Conflict("order");
 
-        return await MoveLockedAsync(orderId, current.Status, to, actor, reason, current.Now, extra, ct);
+        return await MoveLockedAsync(orderId, current.AccountId, current.Status, to, actor, reason, current.Now, extra, ct);
     }
 
     /// <summary>
     /// The guarded update and history row of <see cref="MoveAsync"/>, for a caller that already holds the row <c>FOR UPDATE</c> in the open transaction and has read the order's
     /// <paramref name="from"/> status and the database <paramref name="now"/> under that lock. The caller's lock is what guarantees the guarded move cannot fail and that
     /// <paramref name="now"/> is the database time read under that same lock; without it, use <see cref="MoveAsync"/>. Returns false when the guarded update affects no row.
+    /// Every status change comes through here, so this is the one place that drops the order's cached views and its owner's list once the transaction commits.
     /// </summary>
-    public async Task<bool> MoveLockedAsync(Guid orderId, string from, string to, Actor actor, string? reason, DateTimeOffset now, Action<UpdateSettersBuilder<OrderRow>>? extra, CancellationToken ct)
+    public async Task<bool> MoveLockedAsync(Guid orderId, Guid accountId, string from, string to, Actor actor, string? reason, DateTimeOffset now, Action<UpdateSettersBuilder<OrderRow>>? extra, CancellationToken ct)
     {
         if (db.Database.CurrentTransaction is null)
             throw new InvalidOperationException("A status change and its history row commit together: open a transaction first.");
@@ -60,6 +64,7 @@ public sealed class Transitions(OrderDbContext db, OutboxWriter outbox)
         }, ct);
         if (affected != 1) return false;
 
+        reads.DeleteAfterCommit(db, [.. CacheKeys.Order(orderId), CacheKeys.Orders(accountId)]);
         await db.Database.ExecuteSqlAsync($"""
             INSERT INTO order_status_history (order_id, from_status, to_status, actor_type, actor_id, reason, at)
             VALUES ({orderId}, {from}, {to}, {actor.Type}, {actor.Id}, {reason}, {now})

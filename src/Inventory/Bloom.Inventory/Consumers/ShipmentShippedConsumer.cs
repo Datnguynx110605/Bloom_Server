@@ -1,6 +1,8 @@
 using Bloom.Fulfillment.Contracts;
+using Bloom.Inventory.Caching;
 using Bloom.Inventory.Data;
 using Bloom.Inventory.Domain;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Messaging;
 using Bloom.Shared.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -12,7 +14,7 @@ namespace Bloom.Inventory.Consumers;
 /// serials too. Works on inventory's own allocations and serials; the message's <c>serials[]</c> change nothing. A serialized allocation with fewer assigned
 /// serials than its quantity is a permanent failure before any write (I-12). Runs in <c>ConsumerHost</c>'s transaction (plan R10); SKU rows are locked first (plan R9).
 /// </summary>
-public sealed class ShipmentShippedConsumer(InventoryDbContext db, StockLocks locks, Ledger ledger) : IMessageHandler
+public sealed class ShipmentShippedConsumer(InventoryDbContext db, StockLocks locks, Ledger ledger, ReadCache cache) : IMessageHandler
 {
     public static ConsumerBinding[] Bindings { get; } = [ConsumerBinding.Event("fulfillment", FulfillmentMessages.ShipmentShipped)];
 
@@ -33,6 +35,7 @@ public sealed class ShipmentShippedConsumer(InventoryDbContext db, StockLocks lo
                 throw new PermanentFailureException($"Shipment {refId} ships {a.Quantity} of serialized SKU {a.SkuId} with {assigned.GetValueOrDefault(a.SkuId)} serials assigned.");
 
         var now = await db.Database.NowAsync(ct);
+        var shipped = new List<string>();
         foreach (var a in committed)
         {
             if (await db.Database.ExecuteSqlAsync($"""
@@ -45,11 +48,13 @@ public sealed class ShipmentShippedConsumer(InventoryDbContext db, StockLocks lo
                 UPDATE stock_items SET committed = committed - {q}, updated_at = {now} WHERE sku_id = {a.SkuId} AND committed >= {q}
                 """, ct) == 0)
                 throw new InvalidOperationException($"Allocation {a.RefId}/{a.SkuId} is not backed by committed stock.");
-            await db.Database.ExecuteSqlAsync($"""
+            shipped.AddRange(await db.Database.SqlQuery<string>($"""
                 UPDATE serial_units SET status = {SerialStatuses.Shipped}, version = version + 1, updated_at = {now}
                 WHERE ref_id = {a.RefId} AND sku_id = {a.SkuId} AND status = {SerialStatuses.Assigned}
-                """, ct);
+                RETURNING serial AS "Value"
+                """).ToListAsync(ct));
             ledger.Add(a.SkuId, EntryTypes.Shipped, new(Committed: -q), RefTypes.Of(a.Kind), a.RefId, now);
         }
+        cache.DeleteAfterCommit(db, CacheKeys.Serials(shipped));
     }
 }

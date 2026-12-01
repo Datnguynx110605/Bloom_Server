@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Bloom.Catalog.Caching;
 using Bloom.Catalog.Contracts;
 using Bloom.Catalog.Data;
 using Bloom.Catalog.Domain;
@@ -15,7 +16,7 @@ internal sealed record PricingRow(
     Guid? LaunchId, string? LaunchStage, int CoverageMonths, string Status);
 
 /// <summary>LLD 08-catalog §3 component <c>Internal API</c> (§6.8): order, launch and inventory call it. Reads Postgres only (CR-02), never Redis.</summary>
-public sealed class InternalService(CatalogDbContext db, CatalogMetrics metrics) : CatalogInternal.CatalogInternalBase
+public sealed class InternalService(CatalogDbContext db, CatalogCache cache, CatalogMetrics metrics) : CatalogInternal.CatalogInternalBase
 {
     public override async Task<GetPricingResponse> GetPricing(GetPricingRequest request, ServerCallContext context)
     {
@@ -79,9 +80,10 @@ public sealed class InternalService(CatalogDbContext db, CatalogMetrics metrics)
         var ct = context.CancellationToken;
         if (!Guid.TryParse(request.SkuId, out var id)) throw CatalogErrors.NotFoundError("SKU");
         // §6.8; the lock itself is the statement, so no transaction. Zero rows = no such SKU.
-        var locked = await db.Database.ExecuteSqlAsync(
-            $"UPDATE products SET serialized_locked = true WHERE id = (SELECT product_id FROM skus WHERE id = {id})", ct);
-        if (locked == 0) throw CatalogErrors.NotFoundError("SKU");
+        var locked = await db.Database.SqlQuery<Guid>(
+            $"UPDATE products SET serialized_locked = true WHERE id = (SELECT product_id FROM skus WHERE id = {id}) RETURNING id AS \"Value\"").ToListAsync(ct);
+        if (locked.Count == 0) throw CatalogErrors.NotFoundError("SKU");
+        cache.Invalidate(locked, false, false); // no transaction here, so delete right after the statement; the staff view shows serialized_locked
         return await db.Skus.AsNoTracking().Where(s => s.Id == id)
             .Join(db.Products, s => s.ProductId, p => p.Id, (s, p) => new LockSkuForStockResponse { ProductId = p.Id.ToString(), Serialized = p.Serialized })
             .SingleAsync(ct);

@@ -1,12 +1,14 @@
 using System.Text.Json;
 using Bloom.Fulfillment.Contracts;
 using Bloom.Identity.Contracts;
+using Bloom.Notification.Caching;
 using Bloom.Notification.Data;
 using Bloom.Notification.Observability;
 using Bloom.Notification.Sockets;
 using Bloom.Notification.Templates;
 using Bloom.Order.Contracts;
 using Bloom.Payment.Contracts;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Messaging;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
@@ -21,7 +23,7 @@ namespace Bloom.Notification.Consumers;
 /// </summary>
 public sealed class EventConsumer(
     NotificationDbContext db, TemplateRenderer templates, NotificationMetrics metrics,
-    IConnectionMultiplexer redis, IHubContext<NotificationHub> hub) : IMessageHandler
+    IConnectionMultiplexer redis, IHubContext<NotificationHub> hub, ReadCache reads) : IMessageHandler
 {
     public static IReadOnlyList<(string Handler, ConsumerBinding Binding)> Handlers { get; } =
     [
@@ -132,10 +134,13 @@ public sealed class EventConsumer(
     {
         await db.Database.ExecuteSqlAsync($"DELETE FROM contacts WHERE account_id = {accountId}", ct);
         await db.Database.ExecuteSqlAsync($"DELETE FROM notifications WHERE account_id = {accountId}", ct);
+        DropCached(accountId);
         await db.Database.ExecuteSqlAsync($"DELETE FROM order_refs WHERE account_id = {accountId}", ct);
         await db.Database.ExecuteSqlAsync($"UPDATE email_jobs SET status = {EmailStatuses.Cancelled} WHERE account_id = {accountId} AND status = {EmailStatuses.Pending}", ct);
         Disconnect(accountId);
     }
+
+    private void DropCached(Guid accountId) => reads.DeleteAfterCommit(db, CacheKeys.Notifications(accountId), CacheKeys.Unread(accountId));
 
     private void Disconnect(Guid accountId) => db.AfterCommit.Add(() => Disconnects.PublishAsync(redis, accountId));
 
@@ -172,12 +177,15 @@ public sealed class EventConsumer(
             RETURNING created_at AS "Value"
             """).ToListAsync(ct);
         if (created.Count == 1)
+        {
+            DropCached(accountId); // a duplicate inserted nothing, so the cached views are still right
             db.AfterCommit.Add(async () =>
             {
                 metrics.Created(type, "in_app"); // counted before the push: a failed push still created the row
                 await hub.Clients.Group(NotificationHub.Group(accountId)).SendAsync(NotificationHub.ClientMethod, new PushMessage(id, type, title, link, created[0]), CancellationToken.None);
                 metrics.Pushed(type);
             });
+        }
 
         await EnqueueEmail(e, type, accountId, contact.Email, vars, ct);
     }

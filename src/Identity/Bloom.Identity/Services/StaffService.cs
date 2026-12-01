@@ -1,3 +1,4 @@
+using Bloom.Identity.Caching;
 using Bloom.Identity.Crypto;
 using Bloom.Identity.Data;
 using Bloom.Identity.Errors;
@@ -6,6 +7,7 @@ using Bloom.Identity.Redis;
 using Bloom.Identity.Sessions;
 using Bloom.Identity.Validation;
 using Bloom.Identity.V1;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Persistence;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
@@ -16,7 +18,7 @@ namespace Bloom.Identity.Services;
 /// <summary>LLD 06-identity §3 component <c>Staff</c>.</summary>
 public sealed class StaffService(
     IdentityDbContext db, AuthStore authStore, SessionService sessions, Credentials credentials, IdentityMetrics metrics, TimeProvider time,
-    PasswordPolicy passwordPolicy, PasswordHasher passwordHasher, [FromKeyedServices("totp")] SecretBox totpBox) : Staff.StaffBase
+    PasswordPolicy passwordPolicy, PasswordHasher passwordHasher, [FromKeyedServices("totp")] SecretBox totpBox, ReadCache reads) : Staff.StaffBase
 {
     public override async Task<TokenResponse> VerifyStaffMfa(VerifyStaffMfaRequest request, ServerCallContext context)
     {
@@ -40,6 +42,7 @@ public sealed class StaffService(
         await authStore.DeleteChallengeAsync(request.MfaChallengeId);
         var session = await sessions.StartAsync(account);
         await db.SaveChangesAsync(ct);
+        reads.Delete(CacheKeys.Staff); // last_sign_in_at
         metrics.SignIn(account.Type, "mfa", "success");
         return RefreshCookie.Respond(context, session);
     }
@@ -68,6 +71,7 @@ public sealed class StaffService(
 
         // Claiming the invitation and creating the account commit together.
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        reads.DeleteAfterCommit(db, CacheKeys.Staff);
         now = await db.Database.NowAsync(ct); // the transaction's now(): the claim and the stamps below use it (GC3)
         var account = new Account
         {
@@ -101,6 +105,7 @@ public sealed class StaffService(
         await VerifyFirstCodeAsync(secret, request.TotpCode, account.Id);
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        reads.DeleteAfterCommit(db, CacheKeys.Staff);
         var now = await db.Database.NowAsync(ct);
         await ClaimInvitationAsync(invitation, now, ct);
         account.TotpSecretEnc = totpBox.Seal(secret);

@@ -188,6 +188,7 @@ public sealed partial class AdminService
         audit.Record(caller, "catalog.plan-eligibility-set", "product", planId,
             new { before = new { eligibleProductIds = Ids(current) }, after = new { eligibleProductIds = Ids(wanted) } });
         foreach (var device in current.Union(wanted)) invalidation.Product(device); // the plan shows on the page of each device it covered or covers
+        invalidation.Product(planId); // its own staff view lists the eligible products, and its version and updated_at changed
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return await LoadProductAsync(planId, ct);

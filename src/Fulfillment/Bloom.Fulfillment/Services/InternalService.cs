@@ -1,3 +1,4 @@
+using Bloom.Fulfillment.Caching;
 using Bloom.Fulfillment.Contracts;
 using Bloom.Fulfillment.Data;
 using Bloom.Fulfillment.Errors;
@@ -8,7 +9,7 @@ using Microsoft.EntityFrameworkCore;
 namespace Bloom.Fulfillment.Services;
 
 /// <summary>05-fulfillment §5.1 internal API (order calls it; no HTTP route).</summary>
-public sealed class InternalService(FulfillmentDbContext db) : FulfillmentInternal.FulfillmentInternalBase
+public sealed class InternalService(FulfillmentDbContext db, FulfillmentCache cache) : FulfillmentInternal.FulfillmentInternalBase
 {
     /// <summary>
     /// §6.1, plan R9, R15: guarded status updates in one transaction. Customer: <c>pending</c> → <c>cancelled</c>. Support: also <c>packing</c> and <c>packed</c>,
@@ -33,6 +34,7 @@ public sealed class InternalService(FulfillmentDbContext db) : FulfillmentIntern
                 """, ct);
             if (cancelled == 1)
             {
+                cache.DropPackTasks(db);
                 if (support)
                 {
                     await db.Database.ExecuteSqlAsync($"""
@@ -42,10 +44,11 @@ public sealed class InternalService(FulfillmentDbContext db) : FulfillmentIntern
                           AND status IN ({ShipmentStatuses.LabelPending}, {ShipmentStatuses.LabelReady})
                         """, ct);
                     // Last in the lock order. The released serials must be free for another order (ux_warranty_coverages_serial_open).
-                    await db.Database.ExecuteSqlAsync($"""
+                    cache.DropCoverage(db, await db.Database.SqlQuery<string>($"""
                         UPDATE warranty_coverages SET status = {CoverageStatuses.Cancelled}
                         WHERE order_id = {orderId} AND status = {CoverageStatuses.PendingDelivery}
-                        """, ct);
+                        RETURNING serial AS "Value"
+                        """).ToListAsync(ct));
                 }
                 break;
             }

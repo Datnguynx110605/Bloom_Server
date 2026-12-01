@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | **Status** | Approved (2026-11-12) |
-| **Last updated** | 2026-10-31 |
+| **Last updated** | 2026-12-01 |
 | **Product rules** | [02-catalog](../product-design/02-catalog.md) CAT-R01 … R15, [09-reviews](../product-design/09-reviews.md) REV-R01 … R08, WAR-R01, LCH-R13 |
 | **HLD** | [high-level-design.md §5, §6](../high-level-design/high-level-design.md), HLD-ADR-017 |
 | **Depends on** | [00-reliability.md](00-reliability.md), [01-launch.md](01-launch.md) (stage events) |
@@ -120,6 +120,8 @@ Indexes: GIN on `search_vector`; `(category_id, status)`; `(min_price_cents)`; `
 | `search:{catalogVersion}:{hash(params)}` | One result page | 10 min |
 | `catalog:version` | Integer, incremented by any write that changes listings | none |
 
+Read-cache keys for reviews and staff views: [§6.3](#63-cache-cache-aside-delete-on-write).
+
 ### 4.3 Object storage
 
 Bucket `bloom-product-images` (MinIO locally, S3-compatible in the cloud), public read. Key `products/{productId}/{uuid}.{ext}`.
@@ -140,9 +142,9 @@ Bucket `bloom-product-images` (MinIO locally, S3-compatible in the cloud), publi
 | `LockSkuForStock` | inventory | `sku_id` → `product_id`, `serialized` (sets `serialized_locked`); unknown SKU → `NOT_FOUND` |
 | Admin: `Create/UpdateCategory`, `Create/UpdateProduct`, `SetOptions`, `Create/UpdateSku`, `SetSkuPrice`, `SetSkuActive`, `SetPlanEligibility`, `PublishProduct`, `ArchiveProduct`, `ReactivateProduct`, `CreateImageUpload`, `ConfirmImage`, `ReorderImages`, `DeleteImage` | Catalog manager, Admin | optimistic `version` on updates |
 | `HideReview` / `UnhideReview` | Support, Admin | `review_id`, `reason` |
-| `AdminListProducts` | Catalog manager, Admin | any status; filters `status?`, `category_id?`, `q?` (name/slug/SKU code contains, case-insensitive); paged (`page`, `page_size ≤ 100`), newest-updated first. Never cached. |
-| `AdminGetProduct` | Catalog manager, Admin | `id` → everything, including Markdown source, inactive SKUs, images in both statuses, plan eligibility, `serialized_locked`, `version`. Never cached. |
-| `AdminListReviews` | Support, Admin | filters `product_id?`, `status?`; paged; newest first; includes `hidden_by`, `hidden_reason`. Never cached. |
+| `AdminListProducts` | Catalog manager, Admin | any status; filters `status?`, `category_id?`, `q?` (name/slug/SKU code contains, case-insensitive); paged (`page`, `page_size ≤ 100`), newest-updated first. Cached (§6.3). |
+| `AdminGetProduct` | Catalog manager, Admin | `id` → everything, including Markdown source, inactive SKUs, images in both statuses, plan eligibility, `serialized_locked`, `version`. Cached (§6.3). |
+| `AdminListReviews` | Support, Admin | filters `product_id?`, `status?`; paged; newest first; includes `hidden_by`, `hidden_reason`. Cached (§6.3). |
 
 ### 5.2 Messages
 
@@ -205,10 +207,24 @@ Warranty plans have no public page: a public `GetProduct` (id or slug) of a plan
 
 ### 6.3 Cache (cache-aside, delete on write)
 
-- **Read:** `GET` key → hit: return; miss: load from Postgres, `SET` with TTL 10 min.
-- **Write** (after commit): `DEL product:{id}` for each affected product; `DEL categories` for category changes; `INCR catalog:version` for anything affecting listings (price, status, rating, images, options, launch stage). Search keys include the version, so old pages simply stop being read and expire.
+Shared helper and rules: [00-reliability §7.8](00-reliability.md#78-read-cache-hld-adr-023), [HLD-ADR-023](../high-level-design/adr/HLD-ADR-023-cache-aside-read-caches.md). Keys of §4.2 plus:
+
+| Key | Content | TTL |
+|---|---|---|
+| `admin:product:{id}` | `AdminGetProduct` view | 10 min |
+| `admin:products` | hash, field = SHA-256 of the `AdminListProducts` request: one page | 10 min from the hash's creation |
+| `admin:reviews` | hash, field = SHA-256 of the `AdminListReviews` request: one page | 10 min from the hash's creation |
+| `reviews:{productId}` | hash, field = SHA-256 of the `ListReviews` request: one page, for anonymous and staff callers | 10 min from the hash's creation |
+| `reviews:{productId}:customer` | hash, field = `{accountId}:{SHA-256 of the request}`: one page for a customer (it carries `my_review`) | 60 s from the hash's creation |
+
+- **Read:** `GET` key → hit: return; miss: load from Postgres, `SET` with the TTL above. `NOT_FOUND` (an unknown or hidden product) is never cached. `catalog_read_seconds` (§10) is tagged `list_reviews`, `admin_list_products`, `admin_get_product` and `admin_list_reviews` for these reads, besides `list_categories`, `search_products` and `get_product`; only those three feed `catalog_cache_hit_ratio`.
+- **Write** (after commit): `DEL product:{id}`, `DEL admin:product:{id}`, `DEL reviews:{id}` and `DEL reviews:{id}:customer` for each affected product; when any product is affected, `DEL admin:products` and `DEL admin:reviews` (every page); `DEL categories` for category changes; `INCR catalog:version` for anything affecting listings (price, status, rating, images, options, launch stage). Search keys include the version, so old pages simply stop being read and expire.
+- **Writers that mark a product:** every product, SKU, option, image (including `CreateImageUpload`, whose pending image shows in the staff view) and plan-eligibility write; review create, edit, delete, hide and unhide (a hidden or text-only edit changes no rating but changes the review lists); rating changes; the launch-stage consumer; the account-deleted consumer (the products of the reviews it anonymises).
+- **Without a transaction:** `LockSkuForStock` (the staff view shows `serialized_locked`) and the image cleanup job delete right after their statement.
+- **Fire-and-forget:** the `DEL`s and the `INCR` are not awaited and not logged on failure; the TTL clears what a lost delete leaves.
 - Redis unavailable → read from Postgres directly (degraded latency, correct data).
 - `GetPricing`, `GetSku`, `LockSkuForStock` never use the cache (CR-02).
+- Staff edit views are cached too (HLD-ADR-023 D4), so a lost delete can show a staff member an old view for up to 10 min.
 
 ### 6.4 Launch stage events
 

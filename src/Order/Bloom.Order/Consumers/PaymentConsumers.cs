@@ -1,8 +1,10 @@
+using Bloom.Order.Caching;
 using Bloom.Order.Contracts;
 using Bloom.Order.Data;
 using Bloom.Order.Domain;
 using Bloom.Order.Observability;
 using Bloom.Payment.Contracts;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Messaging;
 using Microsoft.EntityFrameworkCore;
 
@@ -13,7 +15,7 @@ namespace Bloom.Order.Consumers;
 /// also the paid-vs-expired race (§7): the expiry sweep takes the same row lock, so one of them moves the order. When the sweep was first, the order is read again and the late-payment
 /// branch runs. A redelivery finds another status and does nothing.
 /// </summary>
-public sealed class PaymentSucceededConsumer(OrderDbContext db, Transitions transitions, Sagas sagas, Coupons coupons, OutboxWriter outbox, OrderMetrics metrics) : IMessageHandler
+public sealed class PaymentSucceededConsumer(OrderDbContext db, Transitions transitions, Sagas sagas, Coupons coupons, OutboxWriter outbox, OrderMetrics metrics, ReadCache reads) : IMessageHandler
 {
     public static ConsumerBinding[] Bindings { get; } = [ConsumerBinding.Event("payment", PaymentMessages.Succeeded)];
 
@@ -80,6 +82,7 @@ public sealed class PaymentSucceededConsumer(OrderDbContext db, Transitions tran
 
         db.CartLines.RemoveRange(gone);
         await db.Carts.Where(c => c.AccountId == accountId).ExecuteUpdateAsync(s => s.SetProperty(c => c.Version, c => c.Version + 1), ct);
+        reads.DeleteAfterCommit(db, CacheKeys.Cart(accountId));
     }
 
     /// <summary>HLD-ADR-013: the customer paid an order that is gone; refund it in full. The saga is the once-only guard, and <c>cancel_reason</c> keeps its first value.</summary>

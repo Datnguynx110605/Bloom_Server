@@ -22,5 +22,6 @@ public static class Consume
         await scope.ServiceProvider.GetRequiredService<THandler>().HandleAsync(envelope, ct);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        await t.CacheSettledAsync();
     }
 }

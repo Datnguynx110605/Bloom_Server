@@ -108,6 +108,16 @@ public sealed class TestCatalog : IAsyncDisposable
         };
     }
 
+    /// <summary>
+    /// Cache deletes are fire-and-forget on the host's connection. A PING on that connection returns only after every command sent before it
+    /// ran, so a test that reads Redis through its own connection afterwards sees the deletes.
+    /// </summary>
+    public async Task CacheSettledAsync()
+    {
+        try { await Services.GetRequiredService<IConnectionMultiplexer>().GetDatabase().PingAsync(); }
+        catch (Exception e) when (e is RedisException or TimeoutException) { } // Redis is down: no delete is pending
+    }
+
     /// <summary>A test-side context on the same database.</summary>
     public CatalogDbContext NewDb() => NewDb(ConnectionString);
 

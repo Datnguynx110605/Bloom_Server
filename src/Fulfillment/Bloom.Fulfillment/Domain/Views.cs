@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using Bloom.Fulfillment.Data;
 using Bloom.Shared.Persistence;
 using Google.Protobuf.WellKnownTypes;
+using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 
 namespace Bloom.Fulfillment.Domain;
@@ -28,7 +29,14 @@ internal sealed record FailureRow(Guid ShipmentId, string Kind, string Status, s
     public static readonly Expression<Func<Data.DeliveryFailure, FailureRow>> Select = f => new(f.ShipmentId, f.Kind, f.Status, f.PreviousStatus, f.ReshipId, f.CreatedAt);
 }
 
-internal sealed record CoverageRow(string Serial, Guid OrderId, string Status, int CoverageMonths, DateTimeOffset? StartsAt, DateTimeOffset? EndsAt);
+/// <summary>What an <c>UPDATE return_requests … RETURNING</c> hands back: the order for the events, the owner for the cache.</summary>
+internal sealed class ReturnOwner
+{
+    public Guid OrderId { get; set; }
+    public Guid AccountId { get; set; }
+}
+
+internal sealed record CoverageRow(string Serial, Guid OrderId, string Status, int CoverageMonths, DateTimeOffset? StartsAt, DateTimeOffset? EndsAt, Guid? AccountId);
 
 /// <summary>Projection-row (and, for shipments, entity) to proto mapping for the Warehouse, Support and Customer APIs.</summary>
 public static class Views
@@ -114,22 +122,30 @@ public static class Views
     public static async Task<V1.DeliveryFailure> FailureAsync(FulfillmentDbContext db, Guid shipmentId, CancellationToken ct) =>
         (await FailuresAsync(db, await db.DeliveryFailures.AsNoTracking().Where(f => f.ShipmentId == shipmentId).Select(FailureRow.Select).ToListAsync(ct), ct)).Single();
 
+    /// <summary>The one <c>NOT_FOUND</c> of a coverage that is unknown or another customer's: the same error for every reason (Review Focus 4).</summary>
+    public static RpcException CoverageNotFound() => Errors.FulfillmentErrors.NotFound("The coverage");
+
     /// <summary>
-    /// The open coverage of the serial, else its newest cancelled one. With <paramref name="accountId"/> the coverage's order must be that account's; a miss and a foreign serial
-    /// give the same <c>NOT_FOUND</c> (Review Focus 4). D30: an <c>active</c> coverage whose <c>ends_at</c> has passed reads <c>expired</c>; nothing stored changes.
+    /// The open coverage of the serial, else its newest cancelled one, as staff see it, with the account of its order and the database's <c>now()</c> the status was computed with.
+    /// The caller checks the account: a miss is <c>NOT_FOUND</c>. D30: an <c>active</c> coverage whose <c>ends_at</c> has passed reads <c>expired</c>; nothing stored changes.
     /// </summary>
-    public static async Task<V1.Coverage> CoverageAsync(FulfillmentDbContext db, string serial, Guid? accountId, CancellationToken ct)
+    public static async Task<(V1.Coverage Coverage, Guid? AccountId, DateTimeOffset Now)> LoadCoverageAsync(FulfillmentDbContext db, string serial, CancellationToken ct)
     {
         var c = await db.WarrantyCoverages.AsNoTracking().Where(c => c.Serial == serial)
             .OrderBy(c => c.Status == CoverageStatuses.Cancelled ? 1 : 0).ThenByDescending(c => c.Id)
-            .Select(c => new CoverageRow(c.Serial, c.OrderId, c.Status, c.CoverageMonths, c.StartsAt, c.EndsAt)).FirstOrDefaultAsync(ct);
-        if (c is null || (accountId is { } id && !await db.OrderAccounts.AnyAsync(a => a.OrderId == c.OrderId && a.AccountId == id, ct)))
-            throw Errors.FulfillmentErrors.NotFound("The coverage");
-        return new V1.Coverage
+            .Select(c => new CoverageRow(c.Serial, c.OrderId, c.Status, c.CoverageMonths, c.StartsAt, c.EndsAt,
+                db.OrderAccounts.Where(a => a.OrderId == c.OrderId).Select(a => (Guid?)a.AccountId).FirstOrDefault())).FirstOrDefaultAsync(ct)
+            ?? throw CoverageNotFound();
+        var now = await db.Database.NowAsync(ct);
+        return (new V1.Coverage
         {
             Serial = c.Serial, OrderId = c.OrderId.ToString(),
-            Status = c.Status == CoverageStatuses.Active && c.EndsAt <= await db.Database.NowAsync(ct) ? CoverageStatuses.Expired : c.Status, CoverageMonths = c.CoverageMonths,
+            Status = c.Status == CoverageStatuses.Active && c.EndsAt <= now ? CoverageStatuses.Expired : c.Status, CoverageMonths = c.CoverageMonths,
             StartsAt = c.StartsAt is { } s ? Timestamp.FromDateTimeOffset(s) : null, EndsAt = c.EndsAt is { } e ? Timestamp.FromDateTimeOffset(e) : null,
-        };
+        }, c.AccountId, now);
     }
+
+    /// <summary>How long a coverage may stay cached: <paramref name="ttl"/>, but an <c>active</c> one never past its <c>ends_at</c> (that moment is when its status turns <c>expired</c>).</summary>
+    public static TimeSpan CoverageTtl(V1.Coverage coverage, DateTimeOffset now, TimeSpan ttl) =>
+        coverage.Status == CoverageStatuses.Active && coverage.EndsAt is not null ? TimeSpan.FromTicks(Math.Min(ttl.Ticks, (coverage.EndsAt.ToDateTimeOffset() - now).Ticks)) : ttl;
 }

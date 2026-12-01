@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using Bloom.Launch.Contracts;
 using Bloom.Launch.Data;
+using Bloom.Shared.Caching;
 using Microsoft.EntityFrameworkCore;
 using StackExchange.Redis;
 
@@ -36,7 +37,7 @@ public sealed record LaunchSnapshot(
 /// so the request path reads Postgres at most once per pod per launch every 5 s (LR-04). A launch with no row is cached as <c>null</c> too.
 /// A <see cref="RedisException"/> propagates: there is no Postgres fallback.
 /// </summary>
-public sealed class StateCache(IConnectionMultiplexer redis, IServiceScopeFactory scopes, ILogger<StateCache> logger)
+public sealed class StateCache(IConnectionMultiplexer redis, IServiceScopeFactory scopes, ReadCache reads)
 {
     private static readonly TimeSpan Ttl = TimeSpan.FromSeconds(5);
     private readonly ConcurrentDictionary<Guid, Lazy<Task<LaunchSnapshot?>>> _loads = [];
@@ -50,18 +51,8 @@ public sealed class StateCache(IConnectionMultiplexer redis, IServiceScopeFactor
         return await load.Value.WaitAsync(ct);
     }
 
-    /// <summary>Deletes the cached snapshot after a change commits. Best effort: the 5 s TTL bounds a miss.</summary>
-    public async Task DropAsync(Guid launchId)
-    {
-        try
-        {
-            await redis.GetDatabase().KeyDeleteAsync(RedisKeys.State(launchId));
-        }
-        catch (Exception e) when (e is RedisException or RedisTimeoutException)
-        {
-            logger.LogWarning(e, "Could not drop the cached state of launch {LaunchId}; it expires within {Seconds} s.", launchId, Ttl.TotalSeconds);
-        }
-    }
+    /// <summary>Deletes the cached snapshot and the admin launch list after a change commits. Fire-and-forget, never logged: the TTLs bound a miss.</summary>
+    public void Drop(Guid launchId) => reads.Delete(RedisKeys.State(launchId), RedisKeys.AdminLaunches);
 
     private readonly record struct Hit(LaunchSnapshot? Snapshot);
 

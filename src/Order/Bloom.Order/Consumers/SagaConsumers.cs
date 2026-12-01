@@ -1,8 +1,10 @@
 using Bloom.Inventory.Contracts;
 using Bloom.Launch.Contracts;
+using Bloom.Order.Caching;
 using Bloom.Order.Data;
 using Bloom.Order.Domain;
 using Bloom.Payment.Contracts;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Messaging;
 using Microsoft.EntityFrameworkCore;
 
@@ -31,7 +33,7 @@ public sealed class HoldReleasedConsumer(Sagas sagas) : IMessageHandler
 /// <c>ck_order_lines_refund_le_paid</c> keeps it within what was paid (OR-05) and an overflow throws, so nothing of the message is written. Then the <c>refund</c> or <c>refund_failed</c> step of every
 /// open saga of the order completes; a refund with no such saga only updates the lines.
 /// </summary>
-public sealed class RefundCompletedConsumer(OrderDbContext db, Sagas sagas) : IMessageHandler
+public sealed class RefundCompletedConsumer(OrderDbContext db, Sagas sagas, ReadCache reads) : IMessageHandler
 {
     public static ConsumerBinding[] Bindings { get; } = [ConsumerBinding.Event("payment", PaymentMessages.RefundCompleted)];
 
@@ -47,6 +49,7 @@ public sealed class RefundCompletedConsumer(OrderDbContext db, Sagas sagas) : IM
                     .ExecuteUpdateAsync(s => s.SetProperty(l => l.RefundedCents, l => l.RefundedCents + amount), ct);
                 if (updated == 0) throw new PermanentFailureException($"payment.refund-completed.v1 names line {line.LineNo}, which the order does not have.");
             }
+        if (refund.Lines is { Count: > 0 }) reads.DeleteAfterCommit(db, CacheKeys.Order(refund.OrderId)); // the lines' refunded_cents; an unknown order has no key
         await sagas.CompleteStepsAsync(refund.OrderId, [SagaSteps.Refund, SagaSteps.RefundFailed], ct); // a late success also closes a saga whose refund had failed (D20)
     }
 }

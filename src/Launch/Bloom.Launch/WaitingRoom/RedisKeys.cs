@@ -15,4 +15,7 @@ public static class RedisKeys
     public static string State(Guid launch) => $"wr:{{{launch:D}}}:state";
 
     public static string Tick(Guid launch) => $"wr:{{{launch:D}}}:tick";
+
+    /// <summary>The cached <c>AdminListLaunches</c> pages, one hash field per page size and token; every <c>launches</c> writer drops it.</summary>
+    public const string AdminLaunches = "admin:launches";
 }

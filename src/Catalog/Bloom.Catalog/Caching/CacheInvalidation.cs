@@ -31,11 +31,12 @@ public sealed class CacheInvalidation
 
 public sealed class CacheInvalidationInterceptor(CacheInvalidation pending, CatalogCache cache) : DbTransactionInterceptor
 {
-    // CancellationToken.None: a client that gives up after the commit must not leave stale entries behind.
-    public override async Task TransactionCommittedAsync(DbTransaction transaction, TransactionEndEventData eventData, CancellationToken cancellationToken = default)
+    // Fire-and-forget, so a client that gives up after the commit cannot leave stale entries behind.
+    public override Task TransactionCommittedAsync(DbTransaction transaction, TransactionEndEventData eventData, CancellationToken cancellationToken = default)
     {
         var (products, categories, listings) = pending.Drain();
-        if (products.Length > 0 || categories || listings) await cache.InvalidateAsync(products, categories, listings);
+        if (products.Length > 0 || categories || listings) cache.Invalidate(products, categories, listings);
+        return Task.CompletedTask;
     }
 
     public override Task TransactionRolledBackAsync(DbTransaction transaction, TransactionEndEventData eventData, CancellationToken cancellationToken = default)

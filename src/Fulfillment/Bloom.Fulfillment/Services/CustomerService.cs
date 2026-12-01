@@ -1,9 +1,11 @@
+using Bloom.Fulfillment.Caching;
 using Bloom.Fulfillment.Contracts;
 using Bloom.Fulfillment.Context;
 using Bloom.Fulfillment.Data;
 using Bloom.Fulfillment.Domain;
 using Bloom.Fulfillment.Errors;
 using Bloom.Fulfillment.V1;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Idempotency;
 using Bloom.Shared.Messaging;
 using Bloom.Shared.Persistence;
@@ -16,7 +18,7 @@ using Shipment = Bloom.Fulfillment.Data.Shipment;
 namespace Bloom.Fulfillment.Services;
 
 /// <summary>05-fulfillment §3 component <c>Customer API</c> (returns). The caller's id is the order's <c>account_id</c>; anything that is not theirs is <c>NOT_FOUND</c> (spec §6).</summary>
-public sealed class CustomerService(FulfillmentDbContext db, IdempotencyGuard guard, OutboxWriter outbox, RefundEngine refunds) : FulfillmentCustomer.FulfillmentCustomerBase
+public sealed class CustomerService(FulfillmentDbContext db, IdempotencyGuard guard, OutboxWriter outbox, RefundEngine refunds, ReadCache reads, FulfillmentCache cache) : FulfillmentCustomer.FulfillmentCustomerBase
 {
     private static readonly TimeSpan ReturnWindow = TimeSpan.FromDays(14); // RET-R01, RET-R15
     private static readonly string[] Open =
@@ -39,6 +41,7 @@ public sealed class CustomerService(FulfillmentDbContext db, IdempotencyGuard gu
     {
         var account = await refunds.LockOrderAsync(orderId, ct);
         if (account.AccountId != caller.UserId) throw FulfillmentErrors.NotFound("The order");
+        cache.DropReturns(db, caller.UserId); // after the guard's transaction began; a plan-only decision settles through the same transaction
         var now = await db.Database.NowAsync(ct);
         if (account.DeliveredAt is not { } delivered || now > delivered + ReturnWindow)
             throw FulfillmentErrors.Error(FulfillmentErrors.ReturnWindowClosed, "The return window of this order is closed.");
@@ -116,15 +119,29 @@ public sealed class CustomerService(FulfillmentDbContext db, IdempotencyGuard gu
     {
         var caller = Caller.From(context).RequireCustomer();
         var (skip, take) = Inputs.Paging(request.Page, request.PageSize);
-        var page = await db.ReturnRequests.AsNoTracking().Where(r => r.AccountId == caller.UserId)
-            .OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id).Skip(skip).Take(take).Select(ReturnRow.Select).ToListAsync(context.CancellationToken);
-        return new ListMyReturnsResponse { Items = { await Views.ReturnsAsync(db, page, context.CancellationToken) } };
+        var ct = context.CancellationToken;
+        return await reads.GetOrLoadFieldAsync("list_my_returns", CacheKeys.MyReturns(caller.UserId), $"{skip}:{take}", ListMyReturnsResponse.Parser, ReadCache.PerUser, async () =>
+        {
+            var page = await db.ReturnRequests.AsNoTracking().Where(r => r.AccountId == caller.UserId)
+                .OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id).Skip(skip).Take(take).Select(ReturnRow.Select).ToListAsync(ct);
+            return new ListMyReturnsResponse { Items = { await Views.ReturnsAsync(db, page, ct) } };
+        });
     }
 
     /// <summary>The coverage of a serial on one of the caller's orders (spec §7).</summary>
     public override async Task<Coverage> GetCoverage(GetCoverageRequest request, ServerCallContext context)
     {
         var caller = Caller.From(context).RequireCustomer();
-        return await Views.CoverageAsync(db, Inputs.Serial(request.Serial, "serial"), caller.UserId, context.CancellationToken);
+        var serial = Inputs.Serial(request.Serial, "serial");
+        var ct = context.CancellationToken;
+        var now = default(DateTimeOffset); // the database's now() of the load that fills the entry
+        var cached = await reads.GetOrLoadAsync("get_coverage", CacheKeys.CustomerCoverage(serial), CachedCoverage.Parser, c => Views.CoverageTtl(c.Coverage, now, ReadCache.PerUser), async () =>
+        {
+            var (coverage, accountId, dbNow) = await Views.LoadCoverageAsync(db, serial, ct);
+            now = dbNow;
+            return new CachedCoverage { Coverage = coverage, AccountId = accountId?.ToString("D") ?? "" };
+        });
+        // The key is the serial's, not the caller's: a hit is checked against the caller, and anything else is the same NOT_FOUND as a miss.
+        return cached.AccountId == caller.UserId.ToString("D") ? cached.Coverage : throw Views.CoverageNotFound();
     }
 }

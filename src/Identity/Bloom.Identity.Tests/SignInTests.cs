@@ -14,8 +14,6 @@ public class SignInTests(Containers containers)
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private IDatabase Redis => containers.Redis.GetDatabase();
-
     private static Task<HttpResponseMessage> SignInAsync(TestIdentity t, string email, string password) =>
         t.SendAsync(HttpMethod.Post, "/api/auth/sign-in", new { email, password });
 
@@ -72,11 +70,11 @@ public class SignInTests(Containers containers)
         for (var i = 0; i < 5; i++) wrongBody = await InvalidBodyAsync(await SignInAsync(t, account.EmailNormalized, WrongPassword));
 
         Assert.Equal(wrongBody, await InvalidBodyAsync(await SignInAsync(t, account.EmailNormalized, Seed.Password)));
-        var ttl = (await Redis.KeyTimeToLiveAsync($"signin:block:{account.Id}"))!.Value.TotalSeconds;
+        var ttl = (await t.Redis.KeyTimeToLiveAsync($"signin:block:{account.Id}"))!.Value.TotalSeconds;
         Assert.InRange(ttl, 880, 900);
-        Assert.False(await Redis.KeyExistsAsync($"signin:fail:{account.Id}"));
+        Assert.False(await t.Redis.KeyExistsAsync($"signin:fail:{account.Id}"));
 
-        await Redis.KeyDeleteAsync($"signin:block:{account.Id}");
+        await t.Redis.KeyDeleteAsync($"signin:block:{account.Id}");
         Assert.Equal(HttpStatusCode.OK, (await SignInAsync(t, account.EmailNormalized, Seed.Password)).StatusCode);
     }
 
@@ -104,7 +102,7 @@ public class SignInTests(Containers containers)
         var unknownBody = await InvalidBodyAsync(await SignInAsync(t, "nobody@example.com", Seed.Password));
 
         var blocked = await Seed.CustomerAsync(t);
-        await Redis.StringSetAsync($"signin:block:{blocked.Id}", 1, TimeSpan.FromMinutes(15));
+        await t.Redis.StringSetAsync($"signin:block:{blocked.Id}", 1, TimeSpan.FromMinutes(15));
         var deactivated = await Seed.CustomerAsync(t);
         await using (var db = t.NewDb())
             await db.Accounts.Where(a => a.Id == deactivated.Id).ExecuteUpdateAsync(s => s.SetProperty(a => a.Status, AccountStatuses.Deactivated), Ct);
@@ -162,7 +160,7 @@ public class SignInTests(Containers containers)
         Assert.InRange(row.AuthTime, before, after);
         Assert.Equal(row.AuthTime.AddHours(12), row.ExpiresAt);
         Assert.Equal(1, metrics.Sum("signins_total", ("type", "staff"), ("method", "mfa"), ("result", "success")));
-        Assert.False(await Redis.KeyExistsAsync($"mfa:challenge:{challenge}")); // success deletes the challenge
+        Assert.False(await t.Redis.KeyExistsAsync($"mfa:challenge:{challenge}")); // success deletes the challenge
     }
 
     [Fact]
@@ -186,8 +184,8 @@ public class SignInTests(Containers containers)
 
         for (var i = 0; i < 5; i++) await (await MfaAsync(t, challenge, TestTotp.CodeAt(t, secret, 100))).ExpectErrorAsync(401, "MFA_INVALID");
 
-        Assert.True(await Redis.KeyExistsAsync($"mfa:block:{staff.Id}"));
-        Assert.False(await Redis.KeyExistsAsync($"mfa:challenge:{challenge}")); // exhausted
+        Assert.True(await t.Redis.KeyExistsAsync($"mfa:block:{staff.Id}"));
+        Assert.False(await t.Redis.KeyExistsAsync($"mfa:challenge:{challenge}")); // exhausted
         await (await MfaAsync(t, challenge, TestTotp.CodeAt(t, secret))).ExpectErrorAsync(401, "MFA_INVALID");
         await (await MfaAsync(t, await ChallengeAsync(t, staff), TestTotp.CodeAt(t, secret))).ExpectErrorAsync(401, "MFA_INVALID"); // blocked account
         await (await MfaAsync(t, "no-such-challenge", TestTotp.CodeAt(t, secret))).ExpectErrorAsync(401, "MFA_INVALID");
@@ -202,10 +200,10 @@ public class SignInTests(Containers containers)
         var response = await SignInAsync(t, staff.EmailNormalized, Seed.Password);
         await InvalidBodyAsync(response);
         Assert.False(response.Headers.Contains("Set-Cookie"));
-        Assert.False(await Redis.KeyExistsAsync($"signin:fail:{staff.Id}"));
+        Assert.False(await t.Redis.KeyExistsAsync($"signin:fail:{staff.Id}"));
 
         await InvalidBodyAsync(await SignInAsync(t, staff.EmailNormalized, WrongPassword));
-        Assert.Equal(1, (long)await Redis.StringGetAsync($"signin:fail:{staff.Id}"));
+        Assert.Equal(1, (long)await t.Redis.StringGetAsync($"signin:fail:{staff.Id}"));
     }
 
     [Fact]

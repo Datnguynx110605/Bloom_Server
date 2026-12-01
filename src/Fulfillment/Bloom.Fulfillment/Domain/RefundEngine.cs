@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Bloom.Fulfillment.Caching;
 using Bloom.Fulfillment.Contracts;
 using Bloom.Fulfillment.Data;
 using Bloom.Fulfillment.Errors;
@@ -33,7 +34,7 @@ public static class RefundMath
 /// The refund steps both <c>DecideReturn</c> and a plan-only <c>RequestReturn</c> share (§6.4.1). Every call but <see cref="Send"/> assumes the caller is inside a transaction
 /// that took <see cref="LockOrderAsync"/> first (lock order: … → order_accounts → order_line_accounts, ascending <c>line_no</c> → warranty_coverages).
 /// </summary>
-public sealed class RefundEngine(FulfillmentDbContext db, OutboxWriter outbox, FulfillmentMetrics metrics)
+public sealed class RefundEngine(FulfillmentDbContext db, OutboxWriter outbox, FulfillmentMetrics metrics, FulfillmentCache cache)
 {
     /// <summary><c>SELECT … FOR UPDATE</c> on the order's account: it serializes the refunds of one order.</summary>
     public async Task<OrderAccount> LockOrderAsync(Guid orderId, CancellationToken ct) =>
@@ -113,10 +114,12 @@ public sealed class RefundEngine(FulfillmentDbContext db, OutboxWriter outbox, F
     {
         var (amount, lines, perLine, shippingSet) = await RefundRemainingAsync(await LockOrderAsync(orderId, ct), ct);
         Send(orderId, shipmentId, SagaTypes.DeliveryFailure, "delivery_failure", amount, lines, perLine, shippingSet, await db.Database.NowAsync(ct)); // the caller's transaction's now()
-        await db.Database.ExecuteSqlAsync($"""
+        cache.DropCoverage(db, await db.Database.SqlQuery<string>($"""
             UPDATE warranty_coverages SET status = {CoverageStatuses.Cancelled}
             WHERE order_id = {orderId} AND status IN ({CoverageStatuses.Active}, {CoverageStatuses.PendingDelivery})
-            """, ct);
+            RETURNING serial AS "Value"
+            """).ToListAsync(ct));
+        cache.DropFailures(db);
         outbox.PublishEvent(FulfillmentMessages.DeliveryFailed, new DeliveryFailedV1(orderId, kind));
         if (await db.Database.ExecuteSqlAsync($"""
             UPDATE delivery_failures
@@ -129,11 +132,13 @@ public sealed class RefundEngine(FulfillmentDbContext db, OutboxWriter outbox, F
     /// <summary>A plan's coverage ends with its refund (WAR-R05, WAR-R06). Guarded: it must still be open.</summary>
     public async Task CancelCoverageAsync(Guid coverageId, CancellationToken ct)
     {
-        if (await db.Database.ExecuteSqlAsync($"""
+        var serials = await db.Database.SqlQuery<string>($"""
             UPDATE warranty_coverages SET status = {CoverageStatuses.Cancelled}
             WHERE id = {coverageId} AND status IN ({CoverageStatuses.Active}, {CoverageStatuses.PendingDelivery})
-            """, ct) != 1)
-            throw new InvalidOperationException($"Coverage {coverageId} is no longer open.");
+            RETURNING serial AS "Value"
+            """).ToListAsync(ct);
+        if (serials.Count != 1) throw new InvalidOperationException($"Coverage {coverageId} is no longer open.");
+        cache.DropCoverage(db, serials);
     }
 
     /// <summary>

@@ -108,7 +108,7 @@ public sealed class AdmissionWorker(
             {
                 metrics.SetQueue(launchId, 0, 0);
                 await cleanup.RunAsync(launchId);
-                await cache.DropAsync(launchId);
+                cache.Drop(launchId);
             }
             return Done(launchId, "none");
         }

@@ -21,7 +21,7 @@ public sealed class GoogleOptions
     public string JwksUrl { get; set; } = "";
 }
 
-/// <summary>Section <c>Identity</c> (plan I6). Worker mode needs only <see cref="Mode"/>, <see cref="Database"/> and <see cref="RabbitMq"/>.</summary>
+/// <summary>Section <c>Identity</c> (plan I6). Worker mode needs only <see cref="Mode"/>, <see cref="Database"/>, <see cref="Redis"/> and <see cref="RabbitMq"/>.</summary>
 public sealed class IdentityOptions
 {
     public string Mode { get; set; } = "";
@@ -50,10 +50,10 @@ public sealed class IdentityOptions
         if (Mode is not ("api" or "worker"))
             throw Bad("Identity:Mode", $"must be 'api' or 'worker', not '{Mode}'");
         Require("Identity:Database", Database);
+        Require("Identity:Redis", Redis);
         Require("Identity:RabbitMq", RabbitMq);
         if (!IsApi) return;
 
-        Require("Identity:Redis", Redis);
         Require("Identity:Google:ClientId", Google.ClientId);
         RequireUrl("Identity:Google:JwksUrl", Google.JwksUrl);
         RequireUrl("Identity:InviteBaseUrl", InviteBaseUrl);

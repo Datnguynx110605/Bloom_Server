@@ -1,10 +1,12 @@
 using System.Text.Json;
+using Bloom.Catalog.Caching;
 using Bloom.Catalog.Context;
 using Bloom.Catalog.Data;
 using Bloom.Catalog.Domain;
 using Bloom.Catalog.Errors;
 using Bloom.Catalog.Validation;
 using Bloom.Catalog.V1;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Persistence;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
@@ -50,11 +52,12 @@ public sealed partial class AdminService
         };
         db.Products.Add(row);
         audit.Record(caller, "catalog.product-created", "product", row.Id);
+        invalidation.Product(row.Id); // a draft is invisible to the public, but the staff list shows it
         try { await db.SaveChangesAsync(ct); }
         catch (DbUpdateException e) when (Db.IsUniqueViolation(e, ProductSlugIndex)) { throw SlugTaken(); }
         await derived.RefreshAsync(row.Id);
         await tx.CommitAsync(ct);
-        return await LoadProductAsync(row.Id, ct); // a draft is invisible to the public: nothing to invalidate
+        return await LoadProductAsync(row.Id, ct);
     }
 
     public override async Task<AdminProduct> UpdateProduct(UpdateProductRequest request, ServerCallContext context)
@@ -142,7 +145,8 @@ public sealed partial class AdminService
     {
         Caller.From(context).RequireStaff(Caller.CatalogRoles);
         return Guid.TryParse(request.Id, out var id)
-            ? await LoadProductAsync(id, context.CancellationToken)
+            ? await reads.GetOrLoadAsync("admin_get_product", CatalogCache.AdminProductKey(id), AdminProduct.Parser, ReadCache.Shared,
+                () => LoadProductAsync(id, context.CancellationToken))
             : throw CatalogErrors.NotFoundError("Product");
     }
 
@@ -157,31 +161,37 @@ public sealed partial class AdminService
             categoryId = Guid.TryParse(request.CategoryId, out var parsed) ? parsed : throw CatalogErrors.Validation("category_id", "category_id must be a UUID.");
         var ct = context.CancellationToken;
 
-        var query = db.Products.AsNoTracking();
-        if (request.Status != "") query = query.Where(p => p.Status == request.Status);
-        if (categoryId is not null) query = query.Where(p => p.CategoryId == categoryId);
-        if (request.Q.Trim() is { Length: > 0 } text)
+        async Task<AdminListProductsResponse> Load()
         {
-            var pattern = $"%{text.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_")}%"; // contains, wildcards literal
-            query = query.Where(p => EF.Functions.ILike(p.Name, pattern) || EF.Functions.ILike(p.Slug, pattern)
-                || db.Skus.Any(s => s.ProductId == p.Id && EF.Functions.ILike(s.Code, pattern)));
+            var query = db.Products.AsNoTracking();
+            if (request.Status != "") query = query.Where(p => p.Status == request.Status);
+            if (categoryId is not null) query = query.Where(p => p.CategoryId == categoryId);
+            if (request.Q.Trim() is { Length: > 0 } text)
+            {
+                var pattern = $"%{text.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_")}%"; // contains, wildcards literal
+                query = query.Where(p => EF.Functions.ILike(p.Name, pattern) || EF.Functions.ILike(p.Slug, pattern)
+                    || db.Skus.Any(s => s.ProductId == p.Id && EF.Functions.ILike(s.Code, pattern)));
+            }
+
+            var rows = await query.OrderByDescending(p => p.UpdatedAt).ThenBy(p => p.Id)
+                .Skip(skip).Take(size).Select(p => new AdminProductSummaryRow(
+                    p.Id, p.Slug, p.Name, p.Kind, p.Status, p.CategoryId, p.LaunchStage, p.Version, p.UpdatedAt, p.MinPriceCents)).ToListAsync(ct);
+            var response = new AdminListProductsResponse { Total = await query.CountAsync(ct) };
+            response.Items.AddRange(rows.Select(p =>
+            {
+                var item = new AdminProductSummary
+                {
+                    Id = p.Id.ToString(), Slug = p.Slug, Name = p.Name, Kind = p.Kind, Status = p.Status, CategoryId = p.CategoryId.ToString(),
+                    LaunchStage = p.LaunchStage ?? "", Version = p.Version, UpdatedAt = Timestamp.FromDateTimeOffset(p.UpdatedAt),
+                };
+                if (p.MinPriceCents is { } min) item.MinPriceCents = min;
+                return item;
+            }));
+            return response;
         }
 
-        var rows = await query.OrderByDescending(p => p.UpdatedAt).ThenBy(p => p.Id)
-            .Skip(skip).Take(size).Select(p => new AdminProductSummaryRow(
-                p.Id, p.Slug, p.Name, p.Kind, p.Status, p.CategoryId, p.LaunchStage, p.Version, p.UpdatedAt, p.MinPriceCents)).ToListAsync(ct);
-        var response = new AdminListProductsResponse { Total = await query.CountAsync(ct) };
-        response.Items.AddRange(rows.Select(p =>
-        {
-            var item = new AdminProductSummary
-            {
-                Id = p.Id.ToString(), Slug = p.Slug, Name = p.Name, Kind = p.Kind, Status = p.Status, CategoryId = p.CategoryId.ToString(),
-                LaunchStage = p.LaunchStage ?? "", Version = p.Version, UpdatedAt = Timestamp.FromDateTimeOffset(p.UpdatedAt),
-            };
-            if (p.MinPriceCents is { } min) item.MinPriceCents = min;
-            return item;
-        }));
-        return response;
+        return await reads.GetOrLoadFieldAsync("admin_list_products", CatalogCache.AdminProductsKey, ReadCache.Field(request),
+            AdminListProductsResponse.Parser, ReadCache.Shared, Load);
     }
 
     /// <summary>Trimmed and checked name, slug, description (with its HTML) and specs, in the order plan R14 lists them.</summary>

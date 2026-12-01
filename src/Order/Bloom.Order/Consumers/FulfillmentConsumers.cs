@@ -1,7 +1,9 @@
 using Bloom.Fulfillment.Contracts;
+using Bloom.Order.Caching;
 using Bloom.Order.Contracts;
 using Bloom.Order.Data;
 using Bloom.Order.Domain;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Messaging;
 using Microsoft.EntityFrameworkCore;
 
@@ -65,19 +67,20 @@ public sealed class DeliveryFailedConsumer(Transitions transitions, Coupons coup
 /// <c>fulfillment.return-requested.v1</c>: one <c>order_returns</c> row per return (a close that arrived first wins). An unknown order inserts nothing.
 /// The order's <c>version</c> moves only when a row was inserted; one statement, so the insert and the bump commit together.
 /// </summary>
-public sealed class ReturnRequestedConsumer(OrderDbContext db) : IMessageHandler
+public sealed class ReturnRequestedConsumer(OrderDbContext db, ReadCache reads) : IMessageHandler
 {
     public static ConsumerBinding[] Bindings { get; } = [ConsumerBinding.Event("fulfillment", FulfillmentMessages.ReturnRequested)];
 
     public async Task HandleAsync(Envelope envelope, CancellationToken ct)
     {
         var requested = envelope.GetPayload<ReturnRequestedV1>();
-        await db.Database.ExecuteSqlAsync($"""
+        var bumped = await db.Database.ExecuteSqlAsync($"""
             WITH ins AS (
                 INSERT INTO order_returns (order_id, return_id) SELECT id, {requested.ReturnId} FROM orders WHERE id = {requested.OrderId}
                 ON CONFLICT DO NOTHING RETURNING order_id)
             UPDATE orders SET version = version + 1, updated_at = now() WHERE id IN (SELECT order_id FROM ins)
             """, ct);
+        if (bumped > 0) reads.DeleteAfterCommit(db, CacheKeys.Order(requested.OrderId)); // the version is part of the cached order
     }
 }
 
@@ -85,19 +88,20 @@ public sealed class ReturnRequestedConsumer(OrderDbContext db) : IMessageHandler
 /// <c>fulfillment.return-closed.v1</c>: marks the return closed, or inserts it already closed when its request has not arrived yet (D33 repeats are no-ops). An unknown order inserts nothing.
 /// The order's <c>version</c> moves only when a row changed.
 /// </summary>
-public sealed class ReturnClosedConsumer(OrderDbContext db) : IMessageHandler
+public sealed class ReturnClosedConsumer(OrderDbContext db, ReadCache reads) : IMessageHandler
 {
     public static ConsumerBinding[] Bindings { get; } = [ConsumerBinding.Event("fulfillment", FulfillmentMessages.ReturnClosed)];
 
     public async Task HandleAsync(Envelope envelope, CancellationToken ct)
     {
         var closed = envelope.GetPayload<ReturnClosedV1>();
-        await db.Database.ExecuteSqlAsync($"""
+        var bumped = await db.Database.ExecuteSqlAsync($"""
             WITH ins AS (
                 INSERT INTO order_returns (order_id, return_id, closed_at) SELECT id, {closed.ReturnId}, now() FROM orders WHERE id = {closed.OrderId}
                 ON CONFLICT (order_id, return_id) DO UPDATE SET closed_at = EXCLUDED.closed_at WHERE order_returns.closed_at IS NULL RETURNING order_id)
             UPDATE orders SET version = version + 1, updated_at = now() WHERE id IN (SELECT order_id FROM ins)
             """, ct);
+        if (bumped > 0) reads.DeleteAfterCommit(db, CacheKeys.Order(closed.OrderId));
     }
 }
 
@@ -105,7 +109,7 @@ public sealed class ReturnClosedConsumer(OrderDbContext db) : IMessageHandler
 /// <c>fulfillment.return-decided.v1</c> (§6.7, owner item 5): adds each accepted quantity to its line's <c>returned_qty</c> (plans included; <c>ck_order_lines_returned_qty_in_range</c> stops an overflow).
 /// When anything was accepted, <c>delivered | partially_returned</c> becomes <c>returned</c> if every product line is fully returned, else <c>partially_returned</c>. Nothing accepted: unchanged.
 /// </summary>
-public sealed class ReturnDecidedConsumer(OrderDbContext db, Transitions transitions) : IMessageHandler
+public sealed class ReturnDecidedConsumer(OrderDbContext db, Transitions transitions, ReadCache reads) : IMessageHandler
 {
     public static ConsumerBinding[] Bindings { get; } = [ConsumerBinding.Event("fulfillment", FulfillmentMessages.ReturnDecided)];
 
@@ -127,6 +131,7 @@ public sealed class ReturnDecidedConsumer(OrderDbContext db, Transitions transit
             if (updated == 0) throw new PermanentFailureException($"fulfillment.return-decided.v1 names line {line.LineNo}, which the order does not have.");
         }
 
+        reads.DeleteAfterCommit(db, CacheKeys.Order(decided.OrderId)); // the lines' returned_qty
         var allReturned = !await db.OrderLines.AnyAsync(l => l.OrderId == decided.OrderId && l.Kind == LineKinds.Product && l.ReturnedQty < l.Quantity, ct);
         await transitions.MoveAsync(decided.OrderId, from, allReturned ? OrderStatuses.Returned : OrderStatuses.PartiallyReturned, Actor.System, null, null, null, ct);
     }

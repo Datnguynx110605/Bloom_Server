@@ -7,8 +7,10 @@ using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace Bloom.Order.Data;
 
-public sealed partial class OrderDbContext(DbContextOptions<OrderDbContext> options) : DbContext(options)
+public sealed partial class OrderDbContext(DbContextOptions<OrderDbContext> options) : DbContext(options), IAfterCommitContext
 {
+    public AfterCommitActions AfterCommit { get; } = new();
+
     public DbSet<OrderRow> Orders => Set<OrderRow>();
     public DbSet<OrderLine> OrderLines => Set<OrderLine>();
     public DbSet<OrderStatusHistory> OrderStatusHistory => Set<OrderStatusHistory>();

@@ -1,0 +1,13 @@
+syntax = "proto3";
+
+package bloom.fulfillment.cache.v1;
+
+import "Protos/fulfillment.proto";
+
+option csharp_namespace = "Bloom.Fulfillment.Caching";
+
+// Internal: the cached customer view of GetCoverage. The key is the serial's, not the caller's, so the owner's account id is kept to check a hit against the caller.
+message CachedCoverage {
+  bloom.fulfillment.v1.Coverage coverage = 1;
+  string account_id = 2;
+}

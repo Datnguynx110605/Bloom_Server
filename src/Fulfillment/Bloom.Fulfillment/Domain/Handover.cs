@@ -1,3 +1,4 @@
+using Bloom.Fulfillment.Caching;
 using Bloom.Fulfillment.Contracts;
 using Bloom.Fulfillment.Data;
 using Bloom.Shared.Messaging;
@@ -9,7 +10,7 @@ namespace Bloom.Fulfillment.Domain;
 /// The HandOver step of §6.2 step 4, shared by the warehouse scan and by a carrier scan that implies it (§6.3, D32). The caller is in a transaction and, for an outbound shipment
 /// with a task, holds the task's row lock before the shipment's (lock order: pack_tasks → shipments).
 /// </summary>
-public sealed class Handover(FulfillmentDbContext db, OutboxWriter outbox)
+public sealed class Handover(FulfillmentDbContext db, OutboxWriter outbox, FulfillmentCache cache)
 {
     /// <summary>
     /// Guarded task <c>packed → handed_over</c>, then shipment <c>label_ready → handed_over</c> with <c>handed_over_at</c> = <paramref name="handedOverAt"/> (everything else at <paramref name="now"/>), and <c>shipment-shipped</c> for an outbound task.
@@ -29,6 +30,7 @@ public sealed class Handover(FulfillmentDbContext db, OutboxWriter outbox)
 
         if (task is not null)
         {
+            cache.DropPackTasks(db);
             var lines = await db.PackTaskLines.AsNoTracking().Where(l => l.TaskId == task.Id && l.Kind == LineKinds.Product).OrderBy(l => l.LineNo).ToListAsync(ct);
             var serials = (await db.PackTaskSerials.AsNoTracking().Where(s => s.TaskId == task.Id).OrderBy(s => s.Seq).ToListAsync(ct)).ToLookup(s => s.LineNo, s => s.Serial);
             outbox.PublishEvent(FulfillmentMessages.ShipmentShipped, new ShipmentShippedV1(

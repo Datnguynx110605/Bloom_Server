@@ -1,6 +1,8 @@
 using Bloom.Fulfillment.Contracts;
+using Bloom.Inventory.Caching;
 using Bloom.Inventory.Data;
 using Bloom.Inventory.Domain;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Messaging;
 using Bloom.Shared.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -14,7 +16,7 @@ namespace Bloom.Inventory.Consumers;
 /// A repeat for a ref whose serialized units are already counted is a no-op.
 /// Runs in <c>ConsumerHost</c>'s transaction (plan R10); SKU rows are locked first (plan R9).
 /// </summary>
-public sealed class LostInTransitConsumer(InventoryDbContext db, StockLocks locks, Ledger ledger) : IMessageHandler
+public sealed class LostInTransitConsumer(InventoryDbContext db, StockLocks locks, Ledger ledger, ReadCache cache) : IMessageHandler
 {
     public static ConsumerBinding[] Bindings { get; } = [ConsumerBinding.Command(FulfillmentMessages.MarkLostInTransit)];
 
@@ -47,14 +49,17 @@ public sealed class LostInTransitConsumer(InventoryDbContext db, StockLocks lock
         }
 
         var now = await db.Database.NowAsync(ct);
+        var lostSerials = new List<string>();
         foreach (var (a, lost) in counts)
         {
-            await db.Database.ExecuteSqlAsync($"""
+            lostSerials.AddRange(await db.Database.SqlQuery<string>($"""
                 UPDATE serial_units SET status = {SerialStatuses.Lost}, version = version + 1, updated_at = {now}
                 WHERE ref_id = {refId} AND sku_id = {a.SkuId} AND status = {SerialStatuses.Shipped}
-                """, ct);
+                RETURNING serial AS "Value"
+                """).ToListAsync(ct));
             await db.Database.ExecuteSqlAsync($"UPDATE stock_items SET lost = lost + {lost}, updated_at = {now} WHERE sku_id = {a.SkuId}", ct);
             ledger.Add(a.SkuId, EntryTypes.LostInTransit, new(Lost: lost), RefTypes.Of(a.Kind), refId, now);
         }
+        cache.DeleteAfterCommit(db, CacheKeys.Serials(lostSerials));
     }
 }

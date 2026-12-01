@@ -233,7 +233,7 @@ public sealed class CheckoutService(
         var t = placement.Totals;
         var now = locked[0]; // the database clock, read under the row lock
         var deadline = now + PaymentWindow;
-        var moved = await transitions.MoveLockedAsync(order.Id, OrderStatuses.Creating, OrderStatuses.PendingPayment, new Actor(ActorTypes.Customer, order.AccountId), null, now,
+        var moved = await transitions.MoveLockedAsync(order.Id, order.AccountId, OrderStatuses.Creating, OrderStatuses.PendingPayment, new Actor(ActorTypes.Customer, order.AccountId), null, now,
             s => s.SetProperty(o => o.SubtotalCents, t.SubtotalCents).SetProperty(o => o.DiscountCents, t.DiscountCents).SetProperty(o => o.TaxCents, t.TaxCents)
                 .SetProperty(o => o.ShippingCents, t.ShippingCents).SetProperty(o => o.TotalCents, t.TotalCents).SetProperty(o => o.TaxRateBp, options.TaxRateBasisPoints!.Value)
                 .SetProperty(o => o.DeadlineAt, deadline), ct);

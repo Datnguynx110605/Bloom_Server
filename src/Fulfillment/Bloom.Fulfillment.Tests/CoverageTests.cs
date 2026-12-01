@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Bloom.Fulfillment.Caching;
 using Bloom.Fulfillment.Consumers;
 using Bloom.Fulfillment.Data;
 using Bloom.Fulfillment.Worker;
@@ -67,6 +68,7 @@ public class CoverageTests(Containers containers)
         using (var before = await CustomerGetAsync(t, serials[0], customer)) Assert.Equal("active", (await before.OkJsonAsync()).GetProperty("status").GetString());
 
         await t.AgeAsync(TimeSpan.FromDays(2)); // past ends_at (delivery + 12 months)
+        await t.Redis.KeyDeleteAsync(CacheKeys.Coverage([serials[0]])); // AgeAsync writes behind the cache's back
         using (var customerView = await CustomerGetAsync(t, serials[0], customer)) Assert.Equal("expired", (await customerView.OkJsonAsync()).GetProperty("status").GetString());
         using (var staffView = await StaffGetAsync(t, serials[0], "support")) Assert.Equal("expired", (await staffView.OkJsonAsync()).GetProperty("status").GetString());
 

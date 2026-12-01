@@ -17,8 +17,6 @@ public class StaffAdminTests(Containers containers)
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private IDatabase Redis => containers.Redis.GetDatabase();
-
     private static Task<HttpResponseMessage> ActAsync(TestIdentity t, Account admin, string id, string action, object? body = null) =>
         t.SendAsync(HttpMethod.Post, $"/api/admin/staff/members/{id}/{action}", body ?? new { }, TestCaller.Staff(admin.Id, StaffRoles.Admin, t.Clock.GetUtcNow()));
 
@@ -254,7 +252,7 @@ public class StaffAdminTests(Containers containers)
                 new { inviteToken = token, currentPassword, totpSecret = totpText ?? text, totpCode = code });
 
         await (await Accept("Wrong-password-99", TestTotp.CodeAt(t, secret))).ExpectErrorAsync(401, "INVALID_CREDENTIALS");
-        Assert.Equal(1, (long)await Redis.StringGetAsync($"signin:fail:{staff.Id}"));
+        Assert.Equal(1, (long)await t.Redis.StringGetAsync($"signin:fail:{staff.Id}"));
         await (await Accept(Seed.Password, TestTotp.CodeAt(t, secret, 10))).ExpectErrorAsync(401, "MFA_INVALID");
         var (weakText, weak) = TestTotp.NewSecret(26);
         var field = await (await Accept(Seed.Password, TestTotp.CodeAt(t, weak), weakText)).ExpectErrorAsync(400, "VALIDATION_FAILED");
@@ -272,7 +270,7 @@ public class StaffAdminTests(Containers containers)
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.False(string.IsNullOrEmpty(response.RefreshCookie()));
         Assert.False(string.IsNullOrEmpty((await response.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("accessToken").GetString()));
-        Assert.False(await Redis.KeyExistsAsync($"signin:fail:{staff.Id}")); // the right password clears the counter
+        Assert.False(await t.Redis.KeyExistsAsync($"signin:fail:{staff.Id}")); // the right password clears the counter
         await using (var db = t.NewDb())
         {
             var account = await db.Accounts.SingleAsync(a => a.Id == staff.Id, Ct);
@@ -308,7 +306,7 @@ public class StaffAdminTests(Containers containers)
                 .ExpectErrorAsync(400, "INVITATION_INVALID");
 
         Assert.Equal(sealedSecret, (await t.AccountAsync(staff.Id)).TotpSecretEnc);
-        Assert.False(await Redis.KeyExistsAsync($"signin:fail:{staff.Id}"));
+        Assert.False(await t.Redis.KeyExistsAsync($"signin:fail:{staff.Id}"));
         await using var check = t.NewDb();
         Assert.Null((await check.StaffInvitations.SingleAsync(Ct)).AcceptedAt);
     }

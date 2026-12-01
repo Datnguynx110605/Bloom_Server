@@ -41,6 +41,7 @@ public sealed partial class AdminService
         };
         db.ProductImages.Add(row);
         audit.Record(caller, "catalog.image-upload-created", "image", row.Id);
+        invalidation.Product(productId); // the staff view lists pending images
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return new CreateImageUploadResponse { ImageId = row.Id.ToString(), UploadUrl = imageStore.PresignPut(row.StorageKey, request.ContentType), StorageKey = row.StorageKey };

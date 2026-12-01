@@ -34,7 +34,9 @@ public static class Api
         if (body is not null) request.Content = JsonContent.Create(body, options: JsonSerializerOptions.Web);
         caller?.Apply(request);
         if (cookie is not null) request.Headers.Add("Cookie", cookie);
-        return await identity.Http.SendAsync(request, TestContext.Current.CancellationToken); // awaited, so the request outlives the send
+        var response = await identity.Http.SendAsync(request, TestContext.Current.CancellationToken); // awaited, so the request outlives the send
+        await identity.CacheSettledAsync();
+        return response;
     }
 
     /// <summary>Asserts HTTP 200 and returns the JSON body.</summary>

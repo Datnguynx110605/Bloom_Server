@@ -8,6 +8,7 @@ using Bloom.Launch.Services;
 using Bloom.Launch.WaitingRoom;
 using Bloom.Launch.Worker;
 using Bloom.Shared;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Observability;
 using Google.Protobuf.Reflection;
 using Google.Rpc;
@@ -39,6 +40,7 @@ public static class LaunchApp
         builder.Services.TryAddSingleton(TimeProvider.System); // tests register a fake first (plan R3)
         builder.Services.AddSingleton<LaunchMetrics>();
         builder.Services.AddSingleton<PassTokens>();
+        builder.Services.AddBloomReadCache();
         builder.Services.AddSingleton<StateCache>();
         builder.Services.AddSingleton<RoomCleanup>();
         builder.Services.AddSingleton<AdmissionWorker>(); // hosted in the worker only; tests drive RunOnceAsync

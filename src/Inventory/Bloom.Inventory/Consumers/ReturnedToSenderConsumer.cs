@@ -1,6 +1,8 @@
 using Bloom.Fulfillment.Contracts;
+using Bloom.Inventory.Caching;
 using Bloom.Inventory.Data;
 using Bloom.Inventory.Domain;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Messaging;
 using Bloom.Shared.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -12,7 +14,7 @@ namespace Bloom.Inventory.Consumers;
 /// runs, §6.4); <c>failed</c> units are <c>damaged</c>. A serial that isn't <c>shipped</c> for <c>refId</c>, or an unknown outcome, is permanent failure before any write.
 /// Runs in <c>ConsumerHost</c>'s transaction (plan R10); SKU rows are locked first (plan R9).
 /// </summary>
-public sealed class ReturnedToSenderConsumer(InventoryDbContext db, StockLocks locks, Allocator allocator, Ledger ledger) : IMessageHandler
+public sealed class ReturnedToSenderConsumer(InventoryDbContext db, StockLocks locks, Allocator allocator, Ledger ledger, ReadCache cache) : IMessageHandler
 {
     private const string Sealed = "sealed";
     private const string Failed = "failed";
@@ -42,6 +44,7 @@ public sealed class ReturnedToSenderConsumer(InventoryDbContext db, StockLocks l
                 UPDATE serial_units SET status = {(u.Outcome == Sealed ? SerialStatuses.InStock : SerialStatuses.Damaged)}, ref_id = {(u.Outcome == Sealed ? (Guid?)null : refId)}, version = version + 1, updated_at = {now}
                 WHERE serial = {u.Serial} AND status = {SerialStatuses.Shipped}
                 """, ct);
+        cache.DeleteAfterCommit(db, CacheKeys.Serials(units.Where(u => u.Serial is not null).Select(u => u.Serial!)));
 
         foreach (var g in units.GroupBy(u => (u.SkuId, u.Outcome)).OrderBy(g => g.Key.SkuId))
         {

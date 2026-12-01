@@ -22,7 +22,7 @@ public class WorkerTests(Containers containers)
     private async Task<(TestLaunch Api, TestLaunch Worker)> StartAsync()
     {
         var api = await TestLaunch.StartAsync(containers);
-        var worker = await TestLaunch.StartAsync(containers, o => { o.Mode = "worker"; o.ConnectionString = api.ConnectionString; });
+        var worker = await TestLaunch.StartAsync(containers, o => { o.Mode = "worker"; o.ConnectionString = api.ConnectionString; o.RedisDatabase = api.RedisDatabase; });
         return (api, worker);
     }
 

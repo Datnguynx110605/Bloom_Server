@@ -1,6 +1,7 @@
 using System.Buffers.Text;
 using System.Text;
 using Bloom.Identity.Audit;
+using Bloom.Identity.Caching;
 using Bloom.Identity.Contracts;
 using Bloom.Identity.Context;
 using Bloom.Identity.Crypto;
@@ -9,6 +10,7 @@ using Bloom.Identity.Errors;
 using Bloom.Identity.Sessions;
 using Bloom.Identity.Validation;
 using Bloom.Identity.V1;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Messaging;
 using Bloom.Shared.Persistence;
 using Google.Protobuf.WellKnownTypes;
@@ -25,7 +27,7 @@ internal sealed record AuditRow(Guid Id, DateTimeOffset OccurredAt, Guid ActorId
 /// <summary>LLD 06-identity §3 component <c>Admin</c>; every method needs an admin (staff, role admin).</summary>
 public sealed class AdminService(
     IdentityDbContext db, AuditWriter audit, OutboxWriter outbox, SessionService sessions, IdentityOptions options,
-    ILogger<AdminService> logger) : Admin.AdminBase
+    ILogger<AdminService> logger, ReadCache reads) : Admin.AdminBase
 {
     private static readonly TimeSpan InvitationLifetime = TimeSpan.FromHours(72);
     private const int DefaultPageSize = 50, MaxPageSize = 200;
@@ -42,31 +44,38 @@ public sealed class AdminService(
         AddInvitation(email, request.Role, caller.UserId, now);
         audit.Add(caller, "identity.staff-invited", email, new { role = request.Role }, now); // no account yet: the target is the email (plan I26)
         await db.SaveChangesAsync(context.CancellationToken);
+        reads.Delete(CacheKeys.Audit);
         return new Empty();
     }
 
     public override async Task<ListStaffResponse> ListStaff(Empty request, ServerCallContext context)
     {
         TrustedCaller.From(context).RequireAdmin();
-        var staff = await db.Accounts.AsNoTracking().Where(a => a.Type == AccountTypes.Staff).OrderBy(a => a.CreatedAt).ThenBy(a => a.Id)
-            .Select(a => new StaffRow(a.Id, a.EmailNormalized, a.Name, a.Role, a.Status, a.TotpSecretEnc != null, a.CreatedAt, a.LastSignInAt)).ToListAsync(context.CancellationToken);
-        return new ListStaffResponse
+
+        async Task<ListStaffResponse> Load()
         {
-            Staff =
+            var staff = await db.Accounts.AsNoTracking().Where(a => a.Type == AccountTypes.Staff).OrderBy(a => a.CreatedAt).ThenBy(a => a.Id)
+                .Select(a => new StaffRow(a.Id, a.EmailNormalized, a.Name, a.Role, a.Status, a.TotpSecretEnc != null, a.CreatedAt, a.LastSignInAt)).ToListAsync(context.CancellationToken);
+            return new ListStaffResponse
             {
-                staff.Select(a => new StaffMember
+                Staff =
                 {
-                    AccountId = a.Id.ToString(),
-                    Email = a.EmailNormalized,
-                    Name = a.Name ?? "",
-                    Role = a.Role ?? "",
-                    Status = a.Status,
-                    MfaEnrolled = a.MfaEnrolled,
-                    CreatedAt = Timestamp.FromDateTimeOffset(a.CreatedAt),
-                    LastSignInAt = a.LastSignInAt is { } last ? Timestamp.FromDateTimeOffset(last) : null,
-                }),
-            },
-        };
+                    staff.Select(a => new StaffMember
+                    {
+                        AccountId = a.Id.ToString(),
+                        Email = a.EmailNormalized,
+                        Name = a.Name ?? "",
+                        Role = a.Role ?? "",
+                        Status = a.Status,
+                        MfaEnrolled = a.MfaEnrolled,
+                        CreatedAt = Timestamp.FromDateTimeOffset(a.CreatedAt),
+                        LastSignInAt = a.LastSignInAt is { } last ? Timestamp.FromDateTimeOffset(last) : null,
+                    }),
+                },
+            };
+        }
+
+        return await reads.GetOrLoadAsync("list_staff", CacheKeys.Staff, ListStaffResponse.Parser, ReadCache.Shared, Load);
     }
 
     public override async Task<Empty> ChangeStaffRole(ChangeStaffRoleRequest request, ServerCallContext context)
@@ -78,6 +87,7 @@ public sealed class AdminService(
         var target = await LockStaffAsync(request.Id, guardLastAdmin: request.Role != StaffRoles.Admin, "change the role of", ct);
         if (target.Role == request.Role) return new Empty();
 
+        reads.DeleteAfterCommit(db, CacheKeys.Me(target.Id), CacheKeys.Staff, CacheKeys.Audit);
         var before = target.Role;
         target.Role = request.Role;
         await sessions.RevokeAllAsync(target, "staff_role_changed"); // new tokens must carry the new role
@@ -95,6 +105,7 @@ public sealed class AdminService(
         var target = await LockStaffAsync(request.Id, guardLastAdmin: true, "deactivate", ct);
         if (target.Status == AccountStatuses.Deactivated) return new Empty();
 
+        reads.DeleteAfterCommit(db, CacheKeys.Staff, CacheKeys.Audit);
         target.Status = AccountStatuses.Deactivated;
         await sessions.RevokeAllAsync(target, "staff_deactivated");
         audit.Add(caller, "identity.staff-deactivated", target.Id.ToString(), new { before = AccountStatuses.Active, after = AccountStatuses.Deactivated }, await db.Database.NowAsync(ct));
@@ -111,6 +122,7 @@ public sealed class AdminService(
         var target = await LockStaffAsync(request.Id, guardLastAdmin: false, "reactivate", ct);
         if (target.Status == AccountStatuses.Active) return new Empty();
 
+        reads.DeleteAfterCommit(db, CacheKeys.Staff, CacheKeys.Audit);
         target.Status = AccountStatuses.Active;
         audit.Add(caller, "identity.staff-reactivated", target.Id.ToString(), new { before = AccountStatuses.Deactivated, after = AccountStatuses.Active }, await db.Database.NowAsync(ct));
         await db.SaveChangesAsync(ct);
@@ -124,6 +136,7 @@ public sealed class AdminService(
         var ct = context.CancellationToken;
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var target = await LockStaffAsync(request.Id, guardLastAdmin: false, "reset the MFA of", ct);
+        reads.DeleteAfterCommit(db, CacheKeys.Staff, CacheKeys.Audit);
 
         target.TotpSecretEnc = null;
         await sessions.RevokeAllAsync(target, "staff_mfa_reset");
@@ -142,46 +155,51 @@ public sealed class AdminService(
         if (request.PageSize is < 0 or > MaxPageSize) throw IdentityErrors.Validation("page_size", $"Use a page size from 1 to {MaxPageSize}.");
         var size = request.PageSize == 0 ? DefaultPageSize : request.PageSize;
 
-        var rows = db.AuditEntries.AsNoTracking();
-        if (request.From is { } from) { var at = from.ToDateTimeOffset(); rows = rows.Where(a => a.OccurredAt >= at); }
-        if (request.To is { } to) { var at = to.ToDateTimeOffset(); rows = rows.Where(a => a.OccurredAt < at); }
-        if (request.ActorId != "")
+        async Task<QueryAuditLogResponse> Load()
         {
-            if (!Guid.TryParse(request.ActorId, out var actor)) return new QueryAuditLogResponse(); // no row has a non-UUID actor
-            rows = rows.Where(a => a.ActorId == actor);
-        }
-        if (request.Service != "") rows = rows.Where(a => a.Service == request.Service);
-        if (request.Action != "") rows = rows.Where(a => a.Action == request.Action);
-        if (request.TargetType != "") rows = rows.Where(a => a.TargetType == request.TargetType);
-        if (request.TargetId != "") rows = rows.Where(a => a.TargetId == request.TargetId);
-        if (request.PageToken != "")
-        {
-            var (at, id) = ReadPageToken(request.PageToken);
-            rows = rows.Where(a => a.OccurredAt < at || (a.OccurredAt == at && a.Id.CompareTo(id) < 0));
+            var rows = db.AuditEntries.AsNoTracking();
+            if (request.From is { } from) { var at = from.ToDateTimeOffset(); rows = rows.Where(a => a.OccurredAt >= at); }
+            if (request.To is { } to) { var at = to.ToDateTimeOffset(); rows = rows.Where(a => a.OccurredAt < at); }
+            if (request.ActorId != "")
+            {
+                if (!Guid.TryParse(request.ActorId, out var actor)) return new QueryAuditLogResponse(); // no row has a non-UUID actor
+                rows = rows.Where(a => a.ActorId == actor);
+            }
+            if (request.Service != "") rows = rows.Where(a => a.Service == request.Service);
+            if (request.Action != "") rows = rows.Where(a => a.Action == request.Action);
+            if (request.TargetType != "") rows = rows.Where(a => a.TargetType == request.TargetType);
+            if (request.TargetId != "") rows = rows.Where(a => a.TargetId == request.TargetId);
+            if (request.PageToken != "")
+            {
+                var (at, id) = ReadPageToken(request.PageToken);
+                rows = rows.Where(a => a.OccurredAt < at || (a.OccurredAt == at && a.Id.CompareTo(id) < 0));
+            }
+
+            var page = await rows.OrderByDescending(a => a.OccurredAt).ThenByDescending(a => a.Id).Take(size + 1)
+                .Select(a => new AuditRow(a.Id, a.OccurredAt, a.ActorId, a.ActorRole, a.Service, a.Action, a.TargetType, a.TargetId, a.Details)).ToListAsync(context.CancellationToken);
+            var response = new QueryAuditLogResponse
+            {
+                Entries =
+                {
+                    page.Take(size).Select(a => new AuditLogEntry
+                    {
+                        Id = a.Id.ToString(),
+                        OccurredAt = Timestamp.FromDateTimeOffset(a.OccurredAt),
+                        ActorId = a.ActorId.ToString(),
+                        ActorRole = a.ActorRole,
+                        Service = a.Service,
+                        Action = a.Action,
+                        TargetType = a.TargetType,
+                        TargetId = a.TargetId,
+                        DetailsJson = a.Details,
+                    }),
+                },
+            };
+            if (page.Count > size) response.NextPageToken = WritePageToken(page[size - 1]);
+            return response;
         }
 
-        var page = await rows.OrderByDescending(a => a.OccurredAt).ThenByDescending(a => a.Id).Take(size + 1)
-            .Select(a => new AuditRow(a.Id, a.OccurredAt, a.ActorId, a.ActorRole, a.Service, a.Action, a.TargetType, a.TargetId, a.Details)).ToListAsync(context.CancellationToken);
-        var response = new QueryAuditLogResponse
-        {
-            Entries =
-            {
-                page.Take(size).Select(a => new AuditLogEntry
-                {
-                    Id = a.Id.ToString(),
-                    OccurredAt = Timestamp.FromDateTimeOffset(a.OccurredAt),
-                    ActorId = a.ActorId.ToString(),
-                    ActorRole = a.ActorRole,
-                    Service = a.Service,
-                    Action = a.Action,
-                    TargetType = a.TargetType,
-                    TargetId = a.TargetId,
-                    DetailsJson = a.Details,
-                }),
-            },
-        };
-        if (page.Count > size) response.NextPageToken = WritePageToken(page[size - 1]);
-        return response;
+        return await reads.GetOrLoadFieldAsync("query_audit_log", CacheKeys.Audit, ReadCache.Field(request), QueryAuditLogResponse.Parser, ReadCache.Shared, Load);
     }
 
     private static string WritePageToken(AuditRow last) =>

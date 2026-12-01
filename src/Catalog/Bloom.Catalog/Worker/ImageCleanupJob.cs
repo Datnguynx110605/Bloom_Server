@@ -1,3 +1,4 @@
+using Bloom.Catalog.Caching;
 using Bloom.Catalog.Data;
 using Bloom.Catalog.Storage;
 using Bloom.Shared.Persistence;
@@ -5,8 +6,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Bloom.Catalog.Worker;
 
-/// <summary>Daily: deletes <c>pending</c> images older than 24 h and their objects (08-catalog §6.7). Pending images are never public, so no cache to drop.</summary>
-public sealed class ImageCleanupJob(IServiceScopeFactory scopes, ImageStore store, TimeProvider time, ILogger<ImageCleanupJob> logger) : BackgroundService
+/// <summary>Daily: deletes <c>pending</c> images older than 24 h and their objects (08-catalog §6.7). Pending images are never public, but the staff product view lists them, so it is dropped.</summary>
+public sealed class ImageCleanupJob(IServiceScopeFactory scopes, ImageStore store, CatalogCache cache, TimeProvider time, ILogger<ImageCleanupJob> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
@@ -32,7 +33,7 @@ public sealed class ImageCleanupJob(IServiceScopeFactory scopes, ImageStore stor
         var db = scope.ServiceProvider.GetRequiredService<CatalogDbContext>();
         var cutoff = (await db.Database.NowAsync(ct)).AddHours(-24);
         var stale = await db.ProductImages.AsNoTracking().Where(i => i.Status == ImageStatuses.Pending && i.CreatedAt < cutoff)
-            .Select(i => new { i.Id, i.StorageKey }).ToListAsync(ct);
+            .Select(i => new { i.Id, i.ProductId, i.StorageKey }).ToListAsync(ct);
         var deleted = 0;
         foreach (var image in stale)
         {
@@ -45,7 +46,9 @@ public sealed class ImageCleanupJob(IServiceScopeFactory scopes, ImageStore stor
                 logger.LogWarning(ex, "Could not delete object {Key} of pending image {ImageId}; retrying next run", image.StorageKey, image.Id);
                 continue;
             }
-            deleted += await db.ProductImages.Where(i => i.Id == image.Id && i.Status == ImageStatuses.Pending).ExecuteDeleteAsync(ct);
+            var removed = await db.ProductImages.Where(i => i.Id == image.Id && i.Status == ImageStatuses.Pending).ExecuteDeleteAsync(ct);
+            if (removed > 0) cache.Invalidate([image.ProductId], false, false); // no transaction here: the staff view lists pending images
+            deleted += removed;
         }
         return deleted;
     }

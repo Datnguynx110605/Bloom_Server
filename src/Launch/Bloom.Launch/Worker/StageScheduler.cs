@@ -75,7 +75,7 @@ public sealed class StageScheduler(IServiceScopeFactory scopes, StateCache cache
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
 
-        await cache.DropAsync(id);
+        cache.Drop(id);
         if (release) await cleanup.RunAsync(id);
     }
 }

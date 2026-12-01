@@ -8,6 +8,7 @@ using Bloom.Catalog.Observability;
 using Bloom.Catalog.Storage;
 using Bloom.Catalog.Validation;
 using Bloom.Catalog.V1;
+using Bloom.Shared.Caching;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
@@ -22,7 +23,7 @@ internal sealed record CategoryItem(Guid Id, Guid? ParentId, string Name, string
 }
 
 /// <summary>LLD 08-catalog §3 component <c>Public API</c>; anonymous callers allowed.</summary>
-public sealed class PublicService(CatalogDbContext db, CatalogCache cache, CatalogMetrics metrics, ProductViews views, ImageStore images) : CatalogPublic.CatalogPublicBase
+public sealed class PublicService(CatalogDbContext db, CatalogCache cache, ReadCache reads, CatalogMetrics metrics, ProductViews views, ImageStore images) : CatalogPublic.CatalogPublicBase
 {
     public override async Task<ListCategoriesResponse> ListCategories(Empty request, ServerCallContext context)
     {
@@ -81,21 +82,34 @@ public sealed class PublicService(CatalogDbContext db, CatalogCache cache, Catal
         var ct = context.CancellationToken;
         var (_, size, skip) = Inputs.Paging(request.Page, 0, ReviewPageSize, ReviewPageSize);
         if (!Guid.TryParse(request.ProductId, out var productId)) throw CatalogErrors.NotFoundError("Product");
-        var product = await db.Products.AsNoTracking().Where(p => p.Id == productId)
-            .Select(p => new { p.Kind, p.LaunchStage, p.Status }).SingleOrDefaultAsync(ct);
-        if (product is null || !Visibility.IsPublic(product.Kind, product.LaunchStage, product.Status)) throw CatalogErrors.NotFoundError("Product");
+        var field = ReadCache.Field(request);
 
-        var visible = db.Reviews.AsNoTracking().Where(r => r.ProductId == productId && r.Status == ReviewStatuses.Visible);
-        var rows = await visible.OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id)
-            .Skip(skip).Take(size).Select(r => new PublicReviewRow(r.Id, r.ProductId, r.Rating, r.Text, r.AuthorDisplay, r.CreatedAt, r.UpdatedAt, r.Version)).ToListAsync(ct);
-        var response = new ListReviewsResponse { Total = await visible.CountAsync(ct) };
-        response.Reviews.AddRange(rows.Select(CustomerService.ToProto));
-        // The caller's own review, whatever its status, so they can edit it (owner item 5); anonymous and staff callers get none.
-        if (Caller.TryFrom(context) is { UserType: "customer" } caller
-            && await db.Reviews.AsNoTracking().Where(r => r.ProductId == productId && r.AccountId == caller.UserId)
-                .Select(r => new PublicReviewRow(r.Id, r.ProductId, r.Rating, r.Text, r.AuthorDisplay, r.CreatedAt, r.UpdatedAt, r.Version)).SingleOrDefaultAsync(ct) is { } mine)
-            response.MyReview = CustomerService.ToProto(mine);
-        return response;
+        // The hidden-product NOT_FOUND is thrown by the loader, so it is never cached.
+        async Task<ListReviewsResponse> Load(Guid? customerId)
+        {
+            var product = await db.Products.AsNoTracking().Where(p => p.Id == productId)
+                .Select(p => new { p.Kind, p.LaunchStage, p.Status }).SingleOrDefaultAsync(ct);
+            if (product is null || !Visibility.IsPublic(product.Kind, product.LaunchStage, product.Status)) throw CatalogErrors.NotFoundError("Product");
+
+            var visible = db.Reviews.AsNoTracking().Where(r => r.ProductId == productId && r.Status == ReviewStatuses.Visible);
+            var rows = await visible.OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id)
+                .Skip(skip).Take(size).Select(r => new PublicReviewRow(r.Id, r.ProductId, r.Rating, r.Text, r.AuthorDisplay, r.CreatedAt, r.UpdatedAt, r.Version)).ToListAsync(ct);
+            var response = new ListReviewsResponse { Total = await visible.CountAsync(ct) };
+            response.Reviews.AddRange(rows.Select(CustomerService.ToProto));
+            // The caller's own review, whatever its status, so they can edit it (owner item 5).
+            if (customerId is { } accountId
+                && await db.Reviews.AsNoTracking().Where(r => r.ProductId == productId && r.AccountId == accountId)
+                    .Select(r => new PublicReviewRow(r.Id, r.ProductId, r.Rating, r.Text, r.AuthorDisplay, r.CreatedAt, r.UpdatedAt, r.Version)).SingleOrDefaultAsync(ct) is { } mine)
+                response.MyReview = CustomerService.ToProto(mine);
+            return response;
+        }
+
+        // Only a customer's page carries my_review, so only it is per user (R4); anonymous and staff callers share one entry.
+        return Caller.TryFrom(context) is { UserType: "customer" } caller
+            ? await reads.GetOrLoadFieldAsync("list_reviews", CatalogCache.ReviewsCustomerKey(productId), $"{caller.UserId}:{field}",
+                ListReviewsResponse.Parser, ReadCache.PerUser, () => Load(caller.UserId))
+            : await reads.GetOrLoadFieldAsync("list_reviews", CatalogCache.ReviewsKey(productId), field,
+                ListReviewsResponse.Parser, ReadCache.Shared, () => Load(null));
     }
 
     private static readonly string[] Sorts = ["relevance", "price_asc", "price_desc", "newest", "rating"];

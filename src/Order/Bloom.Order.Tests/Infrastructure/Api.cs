@@ -39,7 +39,9 @@ public static class Api
         if (body is not null) request.Content = JsonContent.Create(body, options: JsonSerializerOptions.Web);
         caller?.Apply(request);
         if (idempotencyKey is { } key) request.Headers.Add("Idempotency-Key", key.ToString("D"));
-        return await order.Http.SendAsync(request, TestContext.Current.CancellationToken); // awaited, so the request outlives the send
+        var response = await order.Http.SendAsync(request, TestContext.Current.CancellationToken); // awaited, so the request outlives the send
+        await order.CacheSettledAsync();
+        return response;
     }
 
     /// <summary>Asserts HTTP 200 and returns the JSON body.</summary>
