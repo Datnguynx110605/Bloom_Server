@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| **Status** | Proposed |
+| **Status** | Accepted |
 | **Date** | 2026-12-01 |
 | **Deciders** | Project owner |
 | **Related** | QA-02, HLD-ADR-002, HLD-ADR-004, HLD-ADR-012, HLD-ADR-014, [high-level-design.md §9.5](../high-level-design.md#95-deployment-topology), [00-reliability §7.8](../../low-level-design/00-reliability.md#78-read-cache-hld-adr-023) |
@@ -43,7 +43,7 @@ Also decided (Claude's calls, owner did not object):
 - **Stay live, never cached:** `GetPricing` (CR-02), `GetSku`, `LockSkuForStock` as a read, `GetAvailability`, `ReserveStock`, `HoldAllocation`, `HasUnsettledOrders`, waiting-room join/status, idempotency lookups. They keep business invariants.
 - **Nothing derived from `now()` is frozen** in a cached value. The one exception is fulfillment `GetCoverage`: the entry's TTL is capped at `ends_at − now`, so an `active` coverage expires from the cache before it turns `expired`.
 - **`GetCart` caches the cart rows only.** Prices and availability come live from catalog and inventory on every call (CHK-R18).
-- **A failed read is a miss that also skips the set.** Redis connection options are catalog's: `AbortOnConnectFail = false`, 1 s connect, async and sync timeouts, so a read waits at most about 1 s for the `GET` before the Postgres fallback. The `SET` after a miss is fire-and-forget: the response does not wait for it.
+- **A failed read is a miss that also skips the set.** Redis connection options are catalog's: `AbortOnConnectFail = false`, 1 s connect, async and sync timeouts, so a read waits at most about 1 s for the `GET` before the Postgres fallback. For reads through `ReadCache`, the `SET` after a miss is fire-and-forget: the response does not wait for it. Catalog's older `list_categories`, `get_product` and `search_products` reads (`CatalogCache`) still wait for their `SET`, and search reads `catalog:version` before its page.
 - **Paged lists use one hash per list owner,** field = canonical request. One `DEL` clears every page. The hash TTL is set only when the hash is created (`EXPIRE … NX`), so a hot hash still expires within its TTL and D2's bound holds. Variants with different TTLs use separate keys.
 - **Invalidation runs after commit.** Inside an explicit transaction the delete is queued on the DbContext's after-commit actions; a lone statement deletes right after it returns. Both run from API and worker.
 - **No `maxmemory` or eviction-policy change** on any instance. Every key has a TTL, so size is bounded by traffic within one TTL, and an eviction policy could evict auth or waiting-room keys that share the instance.
