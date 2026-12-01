@@ -1,5 +1,3 @@
-using System.Buffers.Binary;
-using System.Buffers.Text;
 using Bloom.Notification.Caching;
 using Bloom.Notification.Context;
 using Bloom.Notification.Data;
@@ -7,6 +5,7 @@ using Bloom.Notification.Errors;
 using Bloom.Notification.Protos;
 using Bloom.Notification.Sockets;
 using Bloom.Shared.Caching;
+using Bloom.Shared.Paging;
 using Bloom.Shared.Persistence;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
@@ -20,7 +19,6 @@ internal sealed record NotificationItemRow(Guid Id, string Type, string Title, s
 public sealed class CustomerService(NotificationDbContext db, Tickets tickets, ReadCache reads) : Notifications.NotificationsBase
 {
     private const int PageSize = 20;
-    private const int TokenBytes = 24; // int64 µs since the epoch ‖ 16 id bytes
 
     public override async Task<ListNotificationsResponse> ListNotifications(ListNotificationsRequest request, ServerCallContext context)
     {
@@ -45,7 +43,7 @@ public sealed class CustomerService(NotificationDbContext db, Tickets tickets, R
             {
                 Id = n.Id.ToString("D"), Type = n.Type, Title = n.Title, Body = n.Body, Link = n.Link, Read = n.Read, CreatedAt = Timestamp.FromDateTimeOffset(n.CreatedAt),
             }));
-            if (rows.Count > PageSize) response.NextPageToken = Token(rows[PageSize - 1]);
+            if (rows.Count > PageSize) response.NextPageToken = PageToken.Encode("notifications", rows[PageSize - 1].CreatedAt, rows[PageSize - 1].Id);
             return response;
         }
     }
@@ -83,23 +81,9 @@ public sealed class CustomerService(NotificationDbContext db, Tickets tickets, R
     public override async Task<GetWsTicketResponse> GetWsTicket(GetWsTicketRequest request, ServerCallContext context) =>
         new() { Ticket = await tickets.IssueAsync(Caller.From(context).RequireCustomer().UserId) };
 
-    private static string Token(NotificationItemRow last)
-    {
-        var bytes = new byte[TokenBytes];
-        BinaryPrimitives.WriteInt64BigEndian(bytes, (last.CreatedAt - DateTimeOffset.UnixEpoch).Ticks / 10);
-        last.Id.TryWriteBytes(bytes.AsSpan(8), bigEndian: true, out _);
-        return Base64Url.EncodeToString(bytes);
-    }
-
     private static (DateTimeOffset CreatedAt, Guid Id) ParseToken(string token)
     {
-        try
-        {
-            var bytes = Base64Url.DecodeFromChars(token);
-            if (bytes.Length == TokenBytes)
-                return (DateTimeOffset.UnixEpoch.AddTicks(BinaryPrimitives.ReadInt64BigEndian(bytes) * 10), new Guid(bytes.AsSpan(8), bigEndian: true));
-        }
-        catch (Exception e) when (e is FormatException or ArgumentOutOfRangeException or OverflowException) { }
-        throw NotificationErrors.Validation("page_token", "page_token is not a token this API returned.");
+        try { return PageToken.Decode<DateTimeOffset, Guid>(token, "notifications"); }
+        catch (InvalidPageTokenException) { throw NotificationErrors.Validation("page_token", PageToken.InvalidMessage); }
     }
 }
