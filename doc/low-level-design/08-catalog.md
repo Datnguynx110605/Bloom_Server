@@ -120,6 +120,8 @@ Indexes: GIN on `search_vector`; `(category_id, status)`; `(min_price_cents)`; `
 | `search:{catalogVersion}:{hash(params)}` | One result page | 10 min |
 | `catalog:version` | Integer, incremented by any write that changes listings | none |
 
+Read-cache keys for reviews and staff views: [§6.3](#63-cache-cache-aside-delete-on-write).
+
 ### 4.3 Object storage
 
 Bucket `bloom-product-images` (MinIO locally, S3-compatible in the cloud), public read. Key `products/{productId}/{uuid}.{ext}`.

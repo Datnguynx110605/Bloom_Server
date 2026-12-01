@@ -28,8 +28,9 @@ Every Bloom service must publish messages without losing them, consume messages 
 | Error mapping | Maps library failures to gRPC status + `ErrorInfo` reason |
 | Retention purger | Deletes expired outbox, inbox and idempotency rows |
 | DLQ admin | Inspect, replay, discard dead-lettered messages (§7.7, LLD-ADR-009) |
+| Read cache | Shared cache-aside helper: get-or-load, fire-and-forget deletes, read metric (§7.8, HLD-ADR-023) |
 
-**Out of scope:** domain logic, saga state machines (each orchestrating service's LLD), which endpoints and messages exist (each service's LLD), gateway concerns, Redis usage.
+**Out of scope:** domain logic, saga state machines (each orchestrating service's LLD), which endpoints and messages exist (each service's LLD), gateway concerns, domain Redis usage (each service's LLD: its keys, TTLs and the writes that delete them).
 
 ## 2. Requirements and constraints
 
