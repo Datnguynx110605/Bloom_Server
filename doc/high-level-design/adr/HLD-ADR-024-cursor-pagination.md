@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| **Status** | Proposed |
+| **Status** | Accepted |
 | **Date** | 2026-12-01 |
 | **Deciders** | Project owner |
 | **Related** | HLD-ADR-003, HLD-ADR-017, HLD-ADR-023, [high-level-design.md §7.4](../high-level-design.md#74-paged-lists), [00-reliability §3](../../low-level-design/00-reliability.md#3-component-structure), [08-catalog §4.1, §6.2](../../low-level-design/08-catalog.md#62-search-hld-adr-017) |
