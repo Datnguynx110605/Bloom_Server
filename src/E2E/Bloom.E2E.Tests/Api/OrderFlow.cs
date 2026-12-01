@@ -77,12 +77,14 @@ internal static class OrderFlow
         var found = await Poll.UntilAsync(
             async Task<JsonElement?> () =>
             {
+                var token = "";
                 for (var page = 1; page <= 10; page++)
                 {
-                    var tasks = Items(await admin.Http.GetJsonAsync($"/api/admin/fulfillment/tasks?status={status}&page={page}&pageSize=100"));
-                    var task = tasks.Where(t => Text(t, "orderId") == orderId).Cast<JsonElement?>().FirstOrDefault();
+                    var body = await admin.Http.GetJsonAsync($"/api/admin/fulfillment/tasks?status={status}&pageSize=100&pageToken={Uri.EscapeDataString(token)}");
+                    var task = Items(body).Where(t => Text(t, "orderId") == orderId).Cast<JsonElement?>().FirstOrDefault();
                     if (task is not null) return task;
-                    if (tasks.Length < 100) break;
+                    token = body.TryGetProperty("nextPageToken", out var next) ? next.GetString()! : ""; // the last page has none
+                    if (token == "") break;
                 }
                 return null;
             },

@@ -38,6 +38,8 @@ public sealed partial class FulfillmentDbContext(DbContextOptions<FulfillmentDbC
             e.Property(x => x.ShipTo).HasColumnType("jsonb");
             e.HasIndex(x => x.RefId).IsUnique().HasDatabaseName("ux_pack_tasks_ref_id");
             e.HasIndex(x => x.OrderId).HasDatabaseName("ix_pack_tasks_order_id");
+            e.HasIndex(x => new { x.Status, x.CreatedAt, x.Id }).HasFilter("NOT cancelled_before_arrival").HasDatabaseName("ix_pack_tasks_status_created_id"); // ListPackTasks by status
+            e.HasIndex(x => new { x.CreatedAt, x.Id }).HasFilter("NOT cancelled_before_arrival").HasDatabaseName("ix_pack_tasks_created_id"); // ListPackTasks unfiltered
         });
 
         mb.Entity<PackTaskLine>(e =>
@@ -97,6 +99,8 @@ public sealed partial class FulfillmentDbContext(DbContextOptions<FulfillmentDbC
             e.HasIndex(x => x.OrderId).HasDatabaseName("ix_return_requests_order");
             e.HasIndex(x => new { x.AccountId, x.CreatedAt }).HasDatabaseName("ix_return_requests_account_created");
             e.HasIndex(x => x.ExpiresAt).HasFilter("status IN ('requested', 'label_issued')").HasDatabaseName("ix_return_requests_expiry");
+            e.HasIndex(x => new { x.Status, x.CreatedAt, x.Id }).HasDatabaseName("ix_return_requests_status_created_id"); // ListReturns by status
+            e.HasIndex(x => new { x.CreatedAt, x.Id }).HasDatabaseName("ix_return_requests_created_id"); // ListReturns unfiltered
         });
 
         mb.Entity<ReturnUnit>(e =>
@@ -120,6 +124,8 @@ public sealed partial class FulfillmentDbContext(DbContextOptions<FulfillmentDbC
             });
             e.HasKey(x => x.ShipmentId);
             e.Property(x => x.RtsOutcomes).HasColumnType("jsonb");
+            e.HasIndex(x => new { x.Status, x.CreatedAt, x.ShipmentId }).HasDatabaseName("ix_delivery_failures_status_created_shipment"); // ListDeliveryFailures by status
+            e.HasIndex(x => new { x.CreatedAt, x.ShipmentId }).HasDatabaseName("ix_delivery_failures_created_shipment"); // ListDeliveryFailures unfiltered
         });
 
         mb.Entity<FulfillmentSaga>(e =>

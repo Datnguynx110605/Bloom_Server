@@ -148,15 +148,18 @@ message DismissPossiblyLostRequest {
   string shipment_id = 1;
 }
 
-// `status` is a delivery failure status. `page` 0 = 1; `page_size` 0 = 50, 1 to 100.
+// `status` is a delivery failure status. `page_size` 0 = 50, 1 to 100; `page_token` is the `next_page_token` of the previous page, "" for the first.
 message ListDeliveryFailuresRequest {
   optional string status = 1;
-  int32 page = 2;
+  reserved 2;
+  reserved "page";
   int32 page_size = 3;
+  string page_token = 4;
 }
 
 message ListDeliveryFailuresResponse {
   repeated DeliveryFailure items = 1;
+  string next_page_token = 2;
 }
 
 // `kind` is lost | returned_to_sender; `status` is possibly_lost | confirmed | resolved_refund | resolved_reship | dismissed.
@@ -197,24 +200,30 @@ message RefundLine {
   int64 amount_cents = 2;
 }
 
-// `status` is a return status. `page` 0 = 1; `page_size` 0 = 50, 1 to 100.
+// `status` is a return status. `page_size` 0 = 50, 1 to 100; `page_token` is the `next_page_token` of the previous page, "" for the first.
 message ListReturnsRequest {
   optional string status = 1;
-  int32 page = 2;
+  reserved 2;
+  reserved "page";
   int32 page_size = 3;
+  string page_token = 4;
 }
 
 message ListReturnsResponse {
   repeated ReturnRequest items = 1;
+  string next_page_token = 2;
 }
 
 message ListMyReturnsRequest {
-  int32 page = 1;
+  reserved 1;
+  reserved "page";
   int32 page_size = 2;
+  string page_token = 3;
 }
 
 message ListMyReturnsResponse {
   repeated ReturnRequest items = 1;
+  string next_page_token = 2;
 }
 
 message ReceiveReturnRequest {
@@ -268,15 +277,18 @@ message ReturnUnit {
   int64 refund_tax_cents = 8;
 }
 
-// `status` is a pack task status. `page` 0 = 1; `page_size` 0 = 50, 1 to 100.
+// `status` is a pack task status. `page_size` 0 = 50, 1 to 100; `page_token` is the `next_page_token` of the previous page, "" for the first.
 message ListPackTasksRequest {
   optional string status = 1;
-  int32 page = 2;
+  reserved 2;
+  reserved "page";
   int32 page_size = 3;
+  string page_token = 4;
 }
 
 message ListPackTasksResponse {
   repeated PackTask items = 1;
+  string next_page_token = 2;
 }
 
 message StartPackingRequest {

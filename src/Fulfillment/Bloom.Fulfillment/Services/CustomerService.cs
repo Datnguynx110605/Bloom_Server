@@ -8,6 +8,7 @@ using Bloom.Fulfillment.V1;
 using Bloom.Shared.Caching;
 using Bloom.Shared.Idempotency;
 using Bloom.Shared.Messaging;
+using Bloom.Shared.Paging;
 using Bloom.Shared.Persistence;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
@@ -118,13 +119,18 @@ public sealed class CustomerService(FulfillmentDbContext db, IdempotencyGuard gu
     public override async Task<ListMyReturnsResponse> ListMyReturns(ListMyReturnsRequest request, ServerCallContext context)
     {
         var caller = Caller.From(context).RequireCustomer();
-        var (skip, take) = Inputs.Paging(request.Page, request.PageSize);
+        var size = Inputs.PageSize(request.PageSize);
+        var after = Inputs.After(request.PageToken, "returns.mine"); // a bad token fails before the cache
         var ct = context.CancellationToken;
-        return await reads.GetOrLoadFieldAsync("list_my_returns", CacheKeys.MyReturns(caller.UserId), $"{skip}:{take}", ListMyReturnsResponse.Parser, ReadCache.PerUser, async () =>
+        return await reads.GetOrLoadFieldAsync("list_my_returns", CacheKeys.MyReturns(caller.UserId), $"{size}:{request.PageToken}", ListMyReturnsResponse.Parser, ReadCache.PerUser, async () =>
         {
-            var page = await db.ReturnRequests.AsNoTracking().Where(r => r.AccountId == caller.UserId)
-                .OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id).Skip(skip).Take(take).Select(ReturnRow.Select).ToListAsync(ct);
-            return new ListMyReturnsResponse { Items = { await Views.ReturnsAsync(db, page, ct) } };
+            var returns = db.ReturnRequests.AsNoTracking().Where(r => r.AccountId == caller.UserId);
+            // The leading bound comes first so the index is sought, not scanned past the skipped rows.
+            if (after is var (at, id)) returns = returns.Where(r => r.CreatedAt <= at && (r.CreatedAt < at || r.Id.CompareTo(id) < 0));
+            var rows = await returns.OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id).Take(size + 1).Select(ReturnRow.Select).ToListAsync(ct);
+            var response = new ListMyReturnsResponse { Items = { await Views.ReturnsAsync(db, [.. rows.Take(size)], ct) } };
+            if (rows.Count > size) response.NextPageToken = PageToken.Encode("returns.mine", rows[size - 1].CreatedAt, rows[size - 1].Id);
+            return response;
         });
     }
 

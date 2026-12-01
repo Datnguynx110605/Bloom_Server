@@ -551,19 +551,24 @@ public class ReturnTests(Containers containers)
             return (await response.OkJsonAsync()).GetProperty("items").EnumerateArray().Select(i => i.GetProperty("id").GetString()!).ToArray();
         }
         string[] Ids(params Guid[] ids) => ids.Select(i => i.ToString()).ToArray();
+        async Task<string> NextAsync(string path, TestCaller caller)
+        {
+            using var response = await t.SendAsync(HttpMethod.Get, path, caller: caller);
+            return Uri.EscapeDataString((await response.OkJsonAsync()).GetProperty("nextPageToken").GetString()!);
+        }
         var support = TestCaller.Staff("support");
 
         Assert.Equal(Ids(r1, r2, r3), await ListAsync(Admin, support));
         Assert.Equal(Ids(r1, r2, r3), await ListAsync(Admin, Warehouse));
         Assert.Equal(Ids(r2, r3), await ListAsync($"{Admin}?status=requested", support));
         Assert.Equal(Ids(r1), await ListAsync($"{Admin}?status=received", support));
-        Assert.Equal(Ids(r2), await ListAsync($"{Admin}?pageSize=1&page=2", support));
+        Assert.Equal(Ids(r2), await ListAsync($"{Admin}?pageSize=1&pageToken={await NextAsync($"{Admin}?pageSize=1", support)}", support));
         Assert.Empty(await ListAsync($"{Admin}?status=decided", support));
         using (var bad = await t.SendAsync(HttpMethod.Get, $"{Admin}?status=nope", caller: support)) await bad.ExpectValidationAsync("status");
         using (var refused = await t.SendAsync(HttpMethod.Get, Admin, caller: customerA)) await refused.ExpectErrorAsync(403, "ROLE_NOT_ALLOWED");
 
         Assert.Equal(Ids(r2, r1), await ListAsync("/api/returns", customerA)); // newest first, only A's
-        Assert.Equal(Ids(r1), await ListAsync("/api/returns?pageSize=1&page=2", customerA));
+        Assert.Equal(Ids(r1), await ListAsync($"/api/returns?pageSize=1&pageToken={await NextAsync("/api/returns?pageSize=1", customerA)}", customerA));
         Assert.Equal(Ids(r3), await ListAsync("/api/returns", customerB));
         Assert.Empty(await ListAsync("/api/returns", TestCaller.Customer()));
         using (var staff = await t.SendAsync(HttpMethod.Get, "/api/returns", caller: support)) await staff.ExpectErrorAsync(403, "ROLE_NOT_ALLOWED");

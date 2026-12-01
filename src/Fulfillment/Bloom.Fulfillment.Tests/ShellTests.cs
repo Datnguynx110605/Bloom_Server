@@ -111,10 +111,9 @@ public class ShellTests(Containers containers)
         foreach (var bad in new[] { "", "a-b", new string('A', 33) })
             Assert.Equal("f", Rpc.Info(Assert.Throws<RpcException>(() => Inputs.Serial(bad, "f"))).Metadata["field"]);
 
-        Assert.Equal((0, 50), Inputs.Paging(0, 0));
-        Assert.Equal((200, 100), Inputs.Paging(3, 100));
-        Assert.Equal("page_size", Rpc.Info(Assert.Throws<RpcException>(() => Inputs.Paging(1, 101))).Metadata["field"]);
-        Assert.Equal("page", Rpc.Info(Assert.Throws<RpcException>(() => Inputs.Paging(-1, 1))).Metadata["field"]);
+        Assert.Equal((50, 100), (Inputs.PageSize(0), Inputs.PageSize(100)));
+        Assert.Equal("page_size", Rpc.Info(Assert.Throws<RpcException>(() => Inputs.PageSize(101))).Metadata["field"]);
+        Assert.Equal("page_size", Rpc.Info(Assert.Throws<RpcException>(() => Inputs.PageSize(-1))).Metadata["field"]);
     }
 
     [Fact]
