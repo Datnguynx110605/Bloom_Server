@@ -13,6 +13,11 @@ public static class Visibility
         "p.kind = 'physical' AND (p.launch_stage IN ('announced', 'preorder_open') " +
         "OR (COALESCE(p.launch_stage, 'released') = 'released' AND p.status = 'active'))";
 
+    /// <summary><see cref="PublicProductSql"/> without the alias, for the partial indexes of the search sorts; a test keeps the two equal.</summary>
+    public const string PublicProductIndexSql =
+        "kind = 'physical' AND (launch_stage IN ('announced', 'preorder_open') " +
+        "OR (COALESCE(launch_stage, 'released') = 'released' AND status = 'active'))";
+
     public static bool IsPublic(Product p) => IsPublic(p.Kind, p.LaunchStage, p.Status);
 
     /// <summary>The same rule over the three columns it reads, for projected reads.</summary>

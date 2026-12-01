@@ -5,6 +5,7 @@ using Bloom.Catalog.Errors;
 using Bloom.Catalog.Validation;
 using Bloom.Catalog.V1;
 using Bloom.Shared.Caching;
+using Bloom.Shared.Paging;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
@@ -27,7 +28,8 @@ public sealed partial class AdminService
     public override async Task<AdminListReviewsResponse> AdminListReviews(AdminListReviewsRequest request, ServerCallContext context)
     {
         Caller.From(context).RequireStaff(Caller.ModerationRoles);
-        var (_, size, skip) = Inputs.Paging(request.Page, request.PageSize, 50, 100);
+        var size = Inputs.PageSize(request.PageSize, 50, 100);
+        var after = Inputs.After(request.PageToken, "admin.reviews"); // a bad token fails before the cache
         if (request.Status != "" && !ReviewStatuses.All.Contains(request.Status))
             throw CatalogErrors.Validation("status", "status must be visible or hidden.");
         Guid? productId = null;
@@ -40,12 +42,15 @@ public sealed partial class AdminService
             var query = db.Reviews.AsNoTracking();
             if (productId is not null) query = query.Where(r => r.ProductId == productId);
             if (request.Status != "") query = query.Where(r => r.Status == request.Status);
+            // The leading bound comes first so the index is sought, not scanned past the skipped rows.
+            if (after is var (at, id)) query = query.Where(r => r.CreatedAt <= at && (r.CreatedAt < at || r.Id.CompareTo(id) < 0));
             var rows = await query.OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id)
-                .Skip(skip).Take(size)
+                .Take(size + 1)
                 .Select(r => new AdminReviewRow(r.Id, r.ProductId, r.AccountId, r.AuthorDisplay, r.Rating, r.Text, r.Status, r.HiddenBy, r.HiddenReason, r.Version, r.CreatedAt, r.UpdatedAt))
                 .ToListAsync(ct);
-            var response = new AdminListReviewsResponse { Total = await query.CountAsync(ct) };
-            response.Items.AddRange(rows.Select(ToAdminProto));
+            var response = new AdminListReviewsResponse();
+            response.Items.AddRange(rows.Take(size).Select(ToAdminProto));
+            if (rows.Count > size) response.NextPageToken = PageToken.Encode("admin.reviews", rows[size - 1].CreatedAt, rows[size - 1].Id);
             return response;
         }
 

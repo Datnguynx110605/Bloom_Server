@@ -1,7 +1,9 @@
 using System.Text.RegularExpressions;
+using Bloom.Catalog.Domain;
 using Bloom.Shared.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 
 namespace Bloom.Catalog.Data;
 
@@ -45,8 +47,14 @@ public sealed partial class CatalogDbContext(DbContextOptions<CatalogDbContext> 
             e.HasIndex(x => x.Slug).IsUnique().HasDatabaseName("ux_products_slug");
             e.HasIndex(x => x.SearchVector).HasMethod("gin").HasDatabaseName("ix_products_search_vector");
             e.HasIndex(x => new { x.CategoryId, x.Status }).HasDatabaseName("ix_products_category_status");
-            e.HasIndex(x => x.MinPriceCents).HasDatabaseName("ix_products_min_price_cents");
-            e.HasIndex(x => x.PublishedAt).HasDatabaseName("ix_products_published_at");
+            e.HasIndex(x => new { x.UpdatedAt, x.Id }).IsDescending(true, false).HasDatabaseName("ix_products_updated_desc_id"); // AdminListProducts
+            // SearchProducts price and newest sorts: one partial index per sort (named, as price_asc and price_desc share their columns), NULLS LAST as the query orders (spec: Search keyset).
+            e.HasIndex(x => new { x.MinPriceCents, x.Id }, "ix_products_search_price_asc").HasFilter(Visibility.PublicProductIndexSql) // ASC already puts nulls last
+                .HasDatabaseName("ix_products_search_price_asc");
+            e.HasIndex(x => new { x.MinPriceCents, x.Id }, "ix_products_search_price_desc").HasFilter(Visibility.PublicProductIndexSql).IsDescending(true, false).HasNullSortOrder(NullSortOrder.NullsLast, NullSortOrder.Unspecified)
+                .HasDatabaseName("ix_products_search_price_desc");
+            e.HasIndex(x => new { x.PublishedAt, x.Id }, "ix_products_search_newest").HasFilter(Visibility.PublicProductIndexSql).IsDescending(true, false).HasNullSortOrder(NullSortOrder.NullsLast, NullSortOrder.Unspecified)
+                .HasDatabaseName("ix_products_search_newest");
         });
 
         mb.Entity<OptionType>(e =>
@@ -104,6 +112,8 @@ public sealed partial class CatalogDbContext(DbContextOptions<CatalogDbContext> 
             e.HasOne<Product>().WithMany().HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(x => new { x.ProductId, x.AccountId }).IsUnique().HasFilter("account_id IS NOT NULL").HasDatabaseName("ux_reviews_product_account");
             e.HasIndex(x => new { x.ProductId, x.CreatedAt }).HasDatabaseName("ix_reviews_product_created_at");
+            e.HasIndex(x => new { x.Status, x.CreatedAt, x.Id }).HasDatabaseName("ix_reviews_status_created_id"); // AdminListReviews by status
+            e.HasIndex(x => new { x.CreatedAt, x.Id }).HasDatabaseName("ix_reviews_created_id"); // AdminListReviews unfiltered
         });
 
         mb.Entity<ReviewEligibility>(e =>

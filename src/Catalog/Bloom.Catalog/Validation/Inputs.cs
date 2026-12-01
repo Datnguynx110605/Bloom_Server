@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Bloom.Catalog.Errors;
+using Bloom.Shared.Paging;
 
 namespace Bloom.Catalog.Validation;
 
@@ -42,7 +43,19 @@ public static partial class Inputs
         return Scalars(text) <= max ? text : throw CatalogErrors.Validation(field, $"{field} must be at most {max} characters.");
     }
 
-    /// <summary><paramref name="page"/> 0 is page 1; <paramref name="size"/> 0 is <paramref name="default"/>. <c>Skip</c> is the row offset, clamped to <see cref="int.MaxValue"/>.</summary>
+    /// <summary><paramref name="size"/> 0 is <paramref name="default"/>; at most <paramref name="max"/>.</summary>
+    public static int PageSize(int size, int @default, int max) =>
+        size < 0 || size > max ? throw CatalogErrors.Validation("page_size", $"page_size must be 1 to {max}.") : size == 0 ? @default : size;
+
+    /// <summary>The last row's <c>(created_at or updated_at, id)</c> a <c>page_token</c> of the list <paramref name="tag"/> carries; null for the first page.</summary>
+    public static (DateTimeOffset At, Guid Id)? After(string token, string tag)
+    {
+        if (token == "") return null;
+        try { return PageToken.Decode<DateTimeOffset, Guid>(token, tag); }
+        catch (InvalidPageTokenException) { throw CatalogErrors.Validation("page_token", PageToken.InvalidMessage); }
+    }
+
+    /// <summary>Until SearchProducts moves to tokens: <paramref name="page"/> 0 is page 1; <paramref name="size"/> 0 is <paramref name="default"/>. <c>Skip</c> is the row offset, clamped to <see cref="int.MaxValue"/>.</summary>
     public static (int Page, int Size, int Skip) Paging(int page, int size, int @default, int max)
     {
         if (page < 0) throw CatalogErrors.Validation("page", "page must be 1 or more.");

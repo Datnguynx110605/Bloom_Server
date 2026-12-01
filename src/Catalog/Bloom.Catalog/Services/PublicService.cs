@@ -9,6 +9,7 @@ using Bloom.Catalog.Storage;
 using Bloom.Catalog.Validation;
 using Bloom.Catalog.V1;
 using Bloom.Shared.Caching;
+using Bloom.Shared.Paging;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
@@ -75,12 +76,11 @@ public sealed class PublicService(CatalogDbContext db, CatalogCache cache, ReadC
         return view ?? throw CatalogErrors.NotFoundError("Product");
     }
 
-    private const int ReviewPageSize = 20;
-
     public override async Task<ListReviewsResponse> ListReviews(ListReviewsRequest request, ServerCallContext context)
     {
         var ct = context.CancellationToken;
-        var (_, size, skip) = Inputs.Paging(request.Page, 0, ReviewPageSize, ReviewPageSize);
+        var size = Inputs.PageSize(request.PageSize, 20, 50);
+        var after = Inputs.After(request.PageToken, "reviews"); // a bad token fails before the cache
         if (!Guid.TryParse(request.ProductId, out var productId)) throw CatalogErrors.NotFoundError("Product");
         var field = ReadCache.Field(request);
 
@@ -92,10 +92,13 @@ public sealed class PublicService(CatalogDbContext db, CatalogCache cache, ReadC
             if (product is null || !Visibility.IsPublic(product.Kind, product.LaunchStage, product.Status)) throw CatalogErrors.NotFoundError("Product");
 
             var visible = db.Reviews.AsNoTracking().Where(r => r.ProductId == productId && r.Status == ReviewStatuses.Visible);
+            // The leading bound comes first so the index is sought, not scanned past the skipped rows.
+            if (after is var (at, id)) visible = visible.Where(r => r.CreatedAt <= at && (r.CreatedAt < at || r.Id.CompareTo(id) < 0));
             var rows = await visible.OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id)
-                .Skip(skip).Take(size).Select(r => new PublicReviewRow(r.Id, r.ProductId, r.Rating, r.Text, r.AuthorDisplay, r.CreatedAt, r.UpdatedAt, r.Version)).ToListAsync(ct);
-            var response = new ListReviewsResponse { Total = await visible.CountAsync(ct) };
-            response.Reviews.AddRange(rows.Select(CustomerService.ToProto));
+                .Take(size + 1).Select(r => new PublicReviewRow(r.Id, r.ProductId, r.Rating, r.Text, r.AuthorDisplay, r.CreatedAt, r.UpdatedAt, r.Version)).ToListAsync(ct);
+            var response = new ListReviewsResponse();
+            response.Reviews.AddRange(rows.Take(size).Select(CustomerService.ToProto));
+            if (rows.Count > size) response.NextPageToken = PageToken.Encode("reviews", rows[size - 1].CreatedAt, rows[size - 1].Id);
             // The caller's own review, whatever its status, so they can edit it (owner item 5).
             if (customerId is { } accountId
                 && await db.Reviews.AsNoTracking().Where(r => r.ProductId == productId && r.AccountId == accountId)

@@ -126,7 +126,7 @@ public sealed class CatalogApiTests
         var category = await NewCategoryAsync(manager);
         var product = await CreateProductAsync(manager, Id(category));
         Assert.Equal("draft", product.GetProperty("status").GetString());
-        Assert.Equal(1, (await manager.Http.GetJsonAsync($"{Admin}/products?categoryId={Id(category)}")).GetProperty("total").GetInt32());
+        Assert.Single(Items(await manager.Http.GetJsonAsync($"{Admin}/products?categoryId={Id(category)}")));
 
         foreach (var (method, path, _) in AdminRoutes.Where(r => r.Moderation))
         {
@@ -304,7 +304,6 @@ public sealed class CatalogApiTests
         await admin.Http.PutJsonAsync($"{Admin}/products/{Id(first)}", ProductBody(await GetAdminAsync(admin, Id(first)), description: "touched")); // updated last, so listed first
 
         var all = await admin.Http.GetJsonAsync($"{Admin}/products?categoryId={category}");
-        Assert.Equal(2, all.GetProperty("total").GetInt32());
         Assert.Equal([Id(first), Id(second)], Items(all).Select(Id));
         var summary = Items(all)[1];
         Assert.Equal("active", summary.GetProperty("status").GetString());
@@ -318,14 +317,14 @@ public sealed class CatalogApiTests
         Assert.Equal([Id(first)], Items(await admin.Http.GetJsonAsync($"{Admin}/products?categoryId={category}&q={sku.GetProperty("code").GetString()!.ToLowerInvariant()}")).Select(Id));
         Assert.Equal([Id(second)], Items(await admin.Http.GetJsonAsync($"{Admin}/products?categoryId={category}&q={second.GetProperty("slug").GetString()!.ToUpperInvariant()}")).Select(Id));
         // Paging.
-        var page = await admin.Http.GetJsonAsync($"{Admin}/products?categoryId={category}&page=2&pageSize=1");
-        Assert.Equal(2, page.GetProperty("total").GetInt32());
+        var firstPage = await admin.Http.GetJsonAsync($"{Admin}/products?categoryId={category}&pageSize=1");
+        var page = await admin.Http.GetJsonAsync($"{Admin}/products?categoryId={category}&pageSize=1&pageToken={Uri.EscapeDataString(firstPage.GetProperty("nextPageToken").GetString()!)}");
         Assert.Equal([Id(second)], Items(page).Select(Id));
 
         await (await admin.Http.SendAsync(HttpMethod.Get, $"{Admin}/products?status=bogus")).ExpectValidationAsync("status");
         await (await admin.Http.SendAsync(HttpMethod.Get, $"{Admin}/products?categoryId=nope")).ExpectValidationAsync("category_id");
         await (await admin.Http.SendAsync(HttpMethod.Get, $"{Admin}/products?pageSize=101")).ExpectValidationAsync("page_size");
-        await (await admin.Http.SendAsync(HttpMethod.Get, $"{Admin}/products?page=-1")).ExpectValidationAsync("page");
+        await (await admin.Http.SendAsync(HttpMethod.Get, $"{Admin}/products?pageToken=!!!")).ExpectValidationAsync("page_token");
     }
 
     [Fact]
@@ -856,14 +855,12 @@ public sealed class CatalogApiTests
         {
             var body = await http.GetJsonAsync($"/api/catalog/products/{Id(product)}/reviews");
             Assert.Empty(Items(body, "reviews"));
-            Assert.Equal(0, body.TryGetProperty("total", out var total) ? total.GetInt32() : 0);
             Assert.False(body.TryGetProperty("myReview", out _));
         }
-        Assert.Empty(Items(await anon.GetJsonAsync($"/api/catalog/products/{Id(product)}/reviews?page=3"), "reviews"));
 
         await (await anon.SendAsync(HttpMethod.Get, $"/api/catalog/products/{Guid.NewGuid()}/reviews")).ExpectErrorAsync(404, "NOT_FOUND");
         await (await anon.SendAsync(HttpMethod.Get, "/api/catalog/products/not-a-guid/reviews")).ExpectErrorAsync(404, "NOT_FOUND");
-        await (await anon.SendAsync(HttpMethod.Get, $"/api/catalog/products/{Id(product)}/reviews?page=-1")).ExpectValidationAsync("page");
+        await (await anon.SendAsync(HttpMethod.Get, $"/api/catalog/products/{Id(product)}/reviews?pageToken=!!!")).ExpectValidationAsync("page_token");
         var draft = await CreateProductAsync(admin, Id(await NewCategoryAsync(admin)));
         await (await anon.SendAsync(HttpMethod.Get, $"/api/catalog/products/{Id(draft)}/reviews")).ExpectErrorAsync(404, "NOT_FOUND"); // a non-visible product
     }
@@ -924,14 +921,13 @@ public sealed class CatalogApiTests
 
         var listed = await admin.Http.GetJsonAsync($"{Admin}/reviews?productId={Id(product)}");
         Assert.Empty(Items(listed));
-        Assert.Equal(0, listed.TryGetProperty("total", out var total) ? total.GetInt32() : 0);
         Assert.Empty(Items(await admin.Http.GetJsonAsync($"{Admin}/reviews?productId={Id(product)}&status=hidden")));
-        await admin.Http.GetJsonAsync($"{Admin}/reviews?status=visible&pageSize=1&page=1"); // a valid filter and page
+        await admin.Http.GetJsonAsync($"{Admin}/reviews?status=visible&pageSize=1"); // a valid filter and page size
 
         await (await admin.Http.SendAsync(HttpMethod.Get, $"{Admin}/reviews?status=bogus")).ExpectValidationAsync("status");
         await (await admin.Http.SendAsync(HttpMethod.Get, $"{Admin}/reviews?productId=nope")).ExpectValidationAsync("product_id");
         await (await admin.Http.SendAsync(HttpMethod.Get, $"{Admin}/reviews?pageSize=101")).ExpectValidationAsync("page_size");
-        await (await admin.Http.SendAsync(HttpMethod.Get, $"{Admin}/reviews?page=-1")).ExpectValidationAsync("page");
+        await (await admin.Http.SendAsync(HttpMethod.Get, $"{Admin}/reviews?pageToken=!!!")).ExpectValidationAsync("page_token");
 
         foreach (var action in new[] { "hide", "unhide" })
         {

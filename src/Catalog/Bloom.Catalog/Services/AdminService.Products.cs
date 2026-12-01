@@ -7,6 +7,7 @@ using Bloom.Catalog.Errors;
 using Bloom.Catalog.Validation;
 using Bloom.Catalog.V1;
 using Bloom.Shared.Caching;
+using Bloom.Shared.Paging;
 using Bloom.Shared.Persistence;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
@@ -153,7 +154,8 @@ public sealed partial class AdminService
     public override async Task<AdminListProductsResponse> AdminListProducts(AdminListProductsRequest request, ServerCallContext context)
     {
         Caller.From(context).RequireStaff(Caller.CatalogRoles);
-        var (_, size, skip) = Inputs.Paging(request.Page, request.PageSize, 50, 100);
+        var size = Inputs.PageSize(request.PageSize, 50, 100);
+        var after = Inputs.After(request.PageToken, "admin.products"); // a bad token fails before the cache
         if (request.Status != "" && !ProductStatuses.All.Contains(request.Status))
             throw CatalogErrors.Validation("status", "status must be draft, active or archived.");
         Guid? categoryId = null;
@@ -173,11 +175,14 @@ public sealed partial class AdminService
                     || db.Skus.Any(s => s.ProductId == p.Id && EF.Functions.ILike(s.Code, pattern)));
             }
 
+            // The leading bound comes first so the index is sought, not scanned past the skipped rows.
+            if (after is var (at, id)) query = query.Where(p => p.UpdatedAt <= at && (p.UpdatedAt < at || p.Id.CompareTo(id) > 0));
             var rows = await query.OrderByDescending(p => p.UpdatedAt).ThenBy(p => p.Id)
-                .Skip(skip).Take(size).Select(p => new AdminProductSummaryRow(
+                .Take(size + 1).Select(p => new AdminProductSummaryRow(
                     p.Id, p.Slug, p.Name, p.Kind, p.Status, p.CategoryId, p.LaunchStage, p.Version, p.UpdatedAt, p.MinPriceCents)).ToListAsync(ct);
-            var response = new AdminListProductsResponse { Total = await query.CountAsync(ct) };
-            response.Items.AddRange(rows.Select(p =>
+            var response = new AdminListProductsResponse();
+            if (rows.Count > size) response.NextPageToken = PageToken.Encode("admin.products", rows[size - 1].UpdatedAt, rows[size - 1].Id);
+            response.Items.AddRange(rows.Take(size).Select(p =>
             {
                 var item = new AdminProductSummary
                 {
