@@ -7,7 +7,7 @@
 | **Status** | Proposed |
 | **Date** | 2026-12-01 |
 | **Deciders** | Project owner |
-| **Related** | G2, HLD-ADR-003, HLD-ADR-017, HLD-ADR-023, [high-level-design.md §7.4](../high-level-design.md#74-paged-lists), [00-reliability §3](../../low-level-design/00-reliability.md#3-component-structure), [08-catalog §4.1, §6.2](../../low-level-design/08-catalog.md#62-search-hld-adr-017) |
+| **Related** | HLD-ADR-003, HLD-ADR-017, HLD-ADR-023, [high-level-design.md §7.4](../high-level-design.md#74-paged-lists), [00-reliability §3](../../low-level-design/00-reliability.md#3-component-structure), [08-catalog §4.1, §6.2](../../low-level-design/08-catalog.md#62-search-hld-adr-017) |
 
 ## Context
 Paged lists read with `OFFSET (page − 1) × size`. Postgres reads and discards every row before the requested page, so a deep page costs as much as reading the whole prefix, and each page also paid a `count(*)` for the total. Staff lists hold far more data than customer lists and grow with every order, return, review and ledger entry. Three lists (identity audit log, launch admin list, notification list) already paged by cursor, each with its own hand-written token and error text.
@@ -71,7 +71,7 @@ The rows after a token are: key beyond the last row's, or equal with the tail be
 | # | As built | Why |
 |---|---|---|
 | R4 | `ix_products_search_price_asc` uses the default `ASC`, which in PostgreSQL is `NULLS LAST`; its `pg_indexes` definition reads `(min_price_cents, id)`. The `DESC` indexes spell `NULLS LAST`. | Same ordering as the query, no extra syntax. |
-| R5 | The indexed sorts (`price_asc`, `price_desc`, `newest`, `relevance` without `q`) split the seek. A non-null token runs query A: `k {>=\|<=} v AND (k {>\|<} v OR p.id > x)`, which uses the index. If A returns fewer than `page_size + 1` rows, query B (`k IS NULL`) fills the rest. A null token runs `k IS NULL AND p.id > x`. `rating` and `relevance` with `q` keep the single predicate with `OR k IS NULL`; no index orders them, so G2 exempts them. | The single predicate has the same rows but its `OR k IS NULL` branch stops the planner from seeking. |
+| R5 | The indexed sorts (`price_asc`, `price_desc`, `newest`, `relevance` without `q`) split the seek. A non-null token runs query A: `k {>=\|<=} v AND (k {>\|<} v OR p.id > x)`, which uses the index. If A returns fewer than `page_size + 1` rows, query B (`k IS NULL`) fills the rest. A null token runs `k IS NULL AND p.id > x`. `rating` and `relevance` with `q` keep the single predicate with `OR k IS NULL`; no index orders them, so the first driver (a page costs one seek plus `page_size + 1` rows) cannot hold for them. | The single predicate has the same rows but its `OR k IS NULL` branch stops the planner from seeking. |
 | P1 | Identity and launch keep their LINQ seek and gain the leading bound of the rule above. | Their old form read the skipped rows. |
 | P2 | Notification's error text changes from "page_token is not a token this API returned." to the shared text. Its raw SQL row comparison stays. | One text in every service. |
 | P3 | `relevance` carries 3 values with `q`, 2 without (it sorts as `newest` then). A relevance token reused after `q` is added or removed has the wrong count and fails. | Follows from the sort changing. |
@@ -100,12 +100,12 @@ The rows after a token are: key beyond the last row's, or equal with the tail be
 - ❌ No page numbers, no "jump to page N" and no totals. This is a breaking change for API clients: `page`, `total` and (search) `page_size` of the response are removed, and `page_token` and `next_page_token` are new.
 - ❌ A token does not record the filters. A client that changes filters and reuses a token gets the page after that key under the new filters, with no error.
 - ❌ Tokens in the previous format of identity, launch and notification are no longer accepted; a client holding one gets `VALIDATION_FAILED` and restarts the list.
-- ❌ A product edited while a client pages `AdminListProducts` may be skipped or shown once more (O4). Search by `rating` and by `relevance` with `q` can do the same when a rating or the text rank changes between pages.
+- ❌ A product edited while a client pages `AdminListProducts` may be skipped or shown once more (O4). Search by `rating` and by `relevance` with `q` can do the same when a rating or the text rank changes between pages. Under R5, queries A and B are two statements with no shared snapshot, so a product whose price or `published_at` flips between null and non-null between them may be shown twice or skipped once (same class as O4).
 - ❌ `relevance` with `q` and `rating` still rank every match: no index orders by them, so the gain there is only the rows not returned.
 - ❌ A selective filter that is not part of an index reads more rows during the walk (see Indexes above).
 - ❌ New indexes add write cost on `products`, `reviews`, `orders`, `coupons`, `return_requests`, `pack_tasks` and `delivery_failures`. Catalog drops the single-column `ix_products_min_price_cents` and `ix_products_published_at`, which no other query used.
 - ⚠️ Indexes are created with plain `CREATE INDEX` in one EF migration per service (order, fulfillment, catalog). The system is not live, so there is no lock concern; a live deployment would need `CONCURRENTLY` in a non-transactional migration.
-- ⚠️ A search page that runs past the last priced product costs two queries (R5).
+- ⚠️ A page with a non-null token on an indexed search sort (`price_asc`, `price_desc`, `newest`, `relevance` without `q`) that reaches the end of the non-null keys costs a second query (R5).
 
 ## Links
 - [HLD-ADR-003](HLD-ADR-003-communication.md)
