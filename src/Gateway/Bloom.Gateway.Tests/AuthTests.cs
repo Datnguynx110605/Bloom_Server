@@ -456,8 +456,14 @@ public class AuthTests(Containers containers)
         {
             foreach (var tag in seen.SelectMany(s => s.Tags))
                 Assert.DoesNotContain(secret, tag);
-            Assert.Contains($"url.path={prefix}***", seen.Single(s => s.Kind == ActivityKind.Server).Tags);
-            Assert.Contains(seen.Single(s => s.Kind == ActivityKind.Client).Tags, t => t.StartsWith("url.full=") && t.EndsWith("/webhooks/shippo/***", StringComparison.OrdinalIgnoreCase));
+            // Diagnostics: an intermittent CI failure saw more than one Server span; list them all when the count is off.
+            string Dump() => "spans seen:\n" + string.Join("\n", seen.Select(s => $"{s.Kind}: {string.Join(", ", s.Tags)}"));
+            var servers = seen.Where(s => s.Kind == ActivityKind.Server).ToList();
+            var clients = seen.Where(s => s.Kind == ActivityKind.Client).ToList();
+            Assert.True(servers.Count == 1, "expected exactly one Server span. " + Dump());
+            Assert.True(clients.Count == 1, "expected exactly one Client span. " + Dump());
+            Assert.Contains($"url.path={prefix}***", servers[0].Tags);
+            Assert.Contains(clients[0].Tags, t => t.StartsWith("url.full=") && t.EndsWith("/webhooks/shippo/***", StringComparison.OrdinalIgnoreCase));
         }
     }
 

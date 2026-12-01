@@ -23,6 +23,9 @@ public sealed class FakeCatalog : IAsyncDisposable
     /// <summary>Calls fail with <c>Unavailable</c>.</summary>
     public bool Down { get; set; }
 
+    /// <summary>Each call waits this long before answering.</summary>
+    public TimeSpan Delay { get; set; }
+
     public void AddSku(Guid skuId, Guid productId, bool serialized) => _skus[skuId] = (productId, serialized);
 
     public int LockCalls(Guid skuId) => _calls.GetValueOrDefault(skuId);
@@ -46,13 +49,14 @@ public sealed class FakeCatalog : IAsyncDisposable
 
     private sealed class Service(FakeCatalog catalog) : CatalogInternal.CatalogInternalBase
     {
-        public override Task<LockSkuForStockResponse> LockSkuForStock(LockSkuForStockRequest request, ServerCallContext context)
+        public override async Task<LockSkuForStockResponse> LockSkuForStock(LockSkuForStockRequest request, ServerCallContext context)
         {
+            await Task.Delay(catalog.Delay, context.CancellationToken);
             if (catalog.Down) throw new RpcException(new Status(StatusCode.Unavailable, "catalog is down"));
             if (!Guid.TryParse(request.SkuId, out var id) || !catalog._skus.TryGetValue(id, out var sku))
                 throw BloomErrors.Create(StatusCode.NotFound, "NOT_FOUND", "SKU not found.");
             catalog._calls.AddOrUpdate(id, 1, (_, n) => n + 1);
-            return Task.FromResult(new LockSkuForStockResponse { ProductId = sku.ProductId.ToString(), Serialized = sku.Serialized });
+            return new LockSkuForStockResponse { ProductId = sku.ProductId.ToString(), Serialized = sku.Serialized };
         }
     }
 }

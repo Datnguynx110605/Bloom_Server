@@ -1,9 +1,9 @@
-using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using Bloom.Shared.Paging;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
@@ -30,15 +30,6 @@ public class ApiTests(Containers containers)
         Assert.Equal("bloom", info.GetProperty("domain").GetString());
         Assert.Equal(reason, info.GetProperty("reason").GetString());
         return info;
-    }
-
-    /// <summary>The documented token: created_at as int64 microseconds since the epoch, big-endian, then the 16 id bytes, base64url.</summary>
-    private static string Token(DateTimeOffset createdAt, Guid id)
-    {
-        var bytes = new byte[24];
-        BinaryPrimitives.WriteInt64BigEndian(bytes, (createdAt - DateTimeOffset.UnixEpoch).Ticks / 10);
-        id.TryWriteBytes(bytes.AsSpan(8), bigEndian: true, out _);
-        return Base64Url.EncodeToString(bytes);
     }
 
     private static async Task<JsonElement> ListAsync(HttpClient client, string? token = null) =>
@@ -119,7 +110,7 @@ public class ApiTests(Containers containers)
         using var client = t.CustomerClient(a);
 
         var all = Ids(await ListAsync(client));
-        var fromBsRow = Ids(await ListAsync(client, Token(start.AddSeconds(4), b4)));
+        var fromBsRow = Ids(await ListAsync(client, PageToken.Encode("notifications", start.AddSeconds(4), b4)));
 
         Assert.Equal([a5, a3, a1], all.Select(Guid.Parse));
         Assert.Equal([a3, a1], fromBsRow.Select(Guid.Parse));

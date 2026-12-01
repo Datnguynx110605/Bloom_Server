@@ -202,7 +202,6 @@ public class SearchTests(Containers containers)
 
         var found = await OkAsync(t, "q=widget");
         Assert.Equal(["Widget Announced", "Widget Preorder", "Widget Visible"], Names(found).Order());
-        Assert.Equal(3, found.GetProperty("total").GetInt32());
         Assert.Equal(3, Names(await OkAsync(t)).Length); // and without a text filter
     }
 
@@ -242,20 +241,13 @@ public class SearchTests(Containers containers)
 
         var info = await (await SearchAsync(t, "pageSize=49")).ExpectErrorAsync(400, "VALIDATION_FAILED");
         Assert.Equal("page_size", info.GetProperty("metadata").GetProperty("field").GetString());
-        await (await SearchAsync(t, "page=-1")).ExpectErrorAsync(400, "VALIDATION_FAILED");
 
         var first = await OkAsync(t, "pageSize=0");
         Assert.Equal(24, Names(first).Length);
-        Assert.Equal(25, first.GetProperty("total").GetInt32());
-        Assert.Equal(24, first.GetProperty("pageSize").GetInt32());
-        Assert.Equal(1, first.GetProperty("page").GetInt32());
 
-        var second = await OkAsync(t, "page=2");
+        var second = await OkAsync(t, $"pageToken={Uri.EscapeDataString(first.GetProperty("nextPageToken").GetString()!)}");
         Assert.Single(Names(second));
-        var beyond = await OkAsync(t, "page=99&pageSize=10");
-        Assert.Empty(Names(beyond));
-        Assert.Equal(25, beyond.GetProperty("total").GetInt32());
-        Assert.Equal(99, beyond.GetProperty("page").GetInt32());
+        Assert.Equal("", second.GetProperty("nextPageToken").GetString());
         Assert.Equal(25, Names(await OkAsync(t, "pageSize=48")).Length);
     }
 

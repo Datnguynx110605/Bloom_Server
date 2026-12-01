@@ -245,6 +245,25 @@ public class SchemaTests(Containers containers)
     }
 
     [Fact]
+    public async Task Cursor_paging_indexes_exist()
+    {
+        await using var t = await TestFulfillment.StartAsync(containers);
+        await using var db = t.NewDb();
+
+        var defs = await db.Database.SqlQuery<string>($"SELECT indexdef AS \"Value\" FROM pg_indexes WHERE indexname LIKE ANY (ARRAY['%\\_created\\_id', '%\\_created\\_shipment', '%\\_status\\_created\\_id', '%\\_status\\_created\\_shipment']) ORDER BY indexname").ToListAsync(Ct);
+
+        Assert.Equal(
+        [
+            "CREATE INDEX ix_delivery_failures_created_shipment ON public.delivery_failures USING btree (created_at, shipment_id)",
+            "CREATE INDEX ix_delivery_failures_status_created_shipment ON public.delivery_failures USING btree (status, created_at, shipment_id)",
+            "CREATE INDEX ix_pack_tasks_created_id ON public.pack_tasks USING btree (created_at, id) WHERE (NOT cancelled_before_arrival)",
+            "CREATE INDEX ix_pack_tasks_status_created_id ON public.pack_tasks USING btree (status, created_at, id) WHERE (NOT cancelled_before_arrival)",
+            "CREATE INDEX ix_return_requests_created_id ON public.return_requests USING btree (created_at, id)",
+            "CREATE INDEX ix_return_requests_status_created_id ON public.return_requests USING btree (status, created_at, id)",
+        ], defs);
+    }
+
+    [Fact]
     public async Task Lld_indexes_exist()
     {
         await using var t = await TestFulfillment.StartAsync(containers);

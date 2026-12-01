@@ -10,6 +10,8 @@ public sealed class InventoryOptions
     public string Redis { get; set; } = "";
     /// <summary>Absolute URL of catalog's gRPC endpoint.</summary>
     public string Catalog { get; set; } = "";
+    /// <summary>Deadline of each catalog <c>LockSkuForStock</c> call (02-inventory §6.3 step b). Tests on loaded runners raise it.</summary>
+    public TimeSpan CatalogDeadline { get; set; } = TimeSpan.FromSeconds(2);
 
     public bool IsApi => Mode == "api";
 
@@ -23,6 +25,7 @@ public sealed class InventoryOptions
         Require("Inventory:Redis", Redis);
         Require("Inventory:Catalog", Catalog);
         if (!Uri.TryCreate(Catalog, UriKind.Absolute, out _)) throw Bad("Inventory:Catalog", "must be an absolute URL");
+        if (CatalogDeadline <= TimeSpan.Zero) throw Bad("Inventory:CatalogDeadline", "must be greater than zero");
     }
 
     private static InvalidOperationException Bad(string key, string problem) => new($"{key} {problem}.");

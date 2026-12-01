@@ -225,6 +225,9 @@ namespace Bloom.Order.Data.Migrations
                         .IsUnique()
                         .HasDatabaseName("ux_coupons_code_normalized");
 
+                    b.HasIndex("CreatedAt", "Id")
+                        .HasDatabaseName("ix_coupons_created_id");
+
                     b.ToTable("coupons", null, t =>
                         {
                             t.HasCheckConstraint("ck_coupons_scope", "scope IN ('order', 'selected')");
@@ -559,6 +562,9 @@ namespace Bloom.Order.Data.Migrations
                         .IsDescending(false, true)
                         .HasDatabaseName("ix_orders_account_created");
 
+                    b.HasIndex("CreatedAt", "Id")
+                        .HasDatabaseName("ix_orders_created_id");
+
                     b.HasIndex("LaunchId", "Status")
                         .HasDatabaseName("ix_orders_launch_status")
                         .HasFilter("kind = 'launch'");
@@ -566,6 +572,9 @@ namespace Bloom.Order.Data.Migrations
                     b.HasIndex("Status", "DeadlineAt")
                         .HasDatabaseName("ix_orders_sweeps")
                         .HasFilter("status IN ('creating', 'pending_payment')");
+
+                    b.HasIndex("Status", "CreatedAt", "Id")
+                        .HasDatabaseName("ix_orders_status_created_id");
 
                     b.ToTable("orders", null, t =>
                         {

@@ -134,8 +134,8 @@ public class OrderTests(Containers containers)
         var after = await t.DbNowAsync();
         var me = TestCaller.Customer(account);
 
-        var first = await t.Rpc.Customer.ListMyOrdersAsync(new ListMyOrdersRequest { Page = 1, PageSize = 2 }, me.Call());
-        var second = await t.Rpc.Customer.ListMyOrdersAsync(new ListMyOrdersRequest { Page = 2, PageSize = 2 }, me.Call());
+        var first = await t.Rpc.Customer.ListMyOrdersAsync(new ListMyOrdersRequest { PageSize = 2 }, me.Call());
+        var second = await t.Rpc.Customer.ListMyOrdersAsync(new ListMyOrdersRequest { PageSize = 2, PageToken = first.NextPageToken }, me.Call());
 
         Assert.Equal([ids[2], ids[1]], first.Items.Select(i => i.Id));
         Assert.Equal([ids[0]], second.Items.Select(i => i.Id));
@@ -144,7 +144,7 @@ public class OrderTests(Containers containers)
         Assert.StartsWith("BLM-", summary.Number);
         Assert.True(summary.TotalCents > 0);
         Assert.InRange(summary.CreatedAt.ToDateTimeOffset(), before, after);
-        Assert.Equal(3, (await t.Rpc.Customer.ListMyOrdersAsync(new ListMyOrdersRequest(), me.Call())).Items.Count); // page 0 is 1, page_size 0 is 50
+        Assert.Equal(3, (await t.Rpc.Customer.ListMyOrdersAsync(new ListMyOrdersRequest(), me.Call())).Items.Count); // page_size 0 is 50
     }
 
     [Fact]
@@ -166,7 +166,8 @@ public class OrderTests(Containers containers)
         Assert.Equal([a2.OrderId], await SearchAsync(new SearchOrdersRequest { AccountId = a.ToString("D"), Status = "paid" }));
         Assert.Equal([b1.OrderId, a1.OrderId], await SearchAsync(new SearchOrdersRequest { Status = "pending_payment" }));
         Assert.Empty(await SearchAsync(new SearchOrdersRequest { Number = a1.Number, AccountId = b.ToString("D") }));
-        Assert.Equal([a1.OrderId], await SearchAsync(new SearchOrdersRequest { Page = 2, PageSize = 1, AccountId = a.ToString("D") }));
+        var firstOfA = await t.Rpc.Staff.SearchOrdersAsync(new SearchOrdersRequest { PageSize = 1, AccountId = a.ToString("D") }, support.Call());
+        Assert.Equal([a1.OrderId], await SearchAsync(new SearchOrdersRequest { PageSize = 1, AccountId = a.ToString("D"), PageToken = firstOfA.NextPageToken }));
 
         var order = await t.Rpc.Staff.GetOrderAsync(new GetOrderRequest { OrderId = b1.OrderId }, TestCaller.Staff("admin").Call()); // any order
         Assert.Equal((b1.Number, b.ToString("D")), (order.Number, order.AccountId));

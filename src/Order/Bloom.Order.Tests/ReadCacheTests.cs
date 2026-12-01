@@ -31,8 +31,8 @@ public class ReadCacheTests(Containers containers)
     private static AsyncUnaryCall<ApiOrder> StaffOrder(TestOrder t, Guid orderId) =>
         t.Rpc.Staff.GetOrderAsync(new GetOrderRequest { OrderId = orderId.ToString("D") }, TestCaller.Staff("support").Call());
 
-    private static AsyncUnaryCall<ListOrdersResponse> List(TestOrder t, Guid account, int page = 0, int pageSize = 0) =>
-        t.Rpc.Customer.ListMyOrdersAsync(new ListMyOrdersRequest { Page = page, PageSize = pageSize }, TestCaller.Customer(account).Call());
+    private static AsyncUnaryCall<ListOrdersResponse> List(TestOrder t, Guid account, int pageSize = 0) =>
+        t.Rpc.Customer.ListMyOrdersAsync(new ListMyOrdersRequest { PageSize = pageSize }, TestCaller.Customer(account).Call());
 
     private static async Task AssertGoneAsync(TestOrder t, params RedisKey[] keys)
     {
@@ -187,7 +187,7 @@ public class ReadCacheTests(Containers containers)
     }
 
     [Fact]
-    public async Task List_my_orders_caches_one_field_per_normalized_page()
+    public async Task List_my_orders_caches_one_field_per_normalized_size()
     {
         await using var t = await TestOrder.StartAsync(containers);
         var (account, orderId) = await PlacedAsync(t);
@@ -195,8 +195,8 @@ public class ReadCacheTests(Containers containers)
         var key = CacheKeys.Orders(account);
 
         var first = await List(t, account);
-        var same = await List(t, account, page: 1, pageSize: 50); // page 0 is 1, size 0 is 50
-        await List(t, account, page: 2, pageSize: 10);
+        var same = await List(t, account, pageSize: 50); // size 0 is 50: one field
+        await List(t, account, pageSize: 10);
 
         Assert.Equal(orderId.ToString("D"), Assert.Single(first.Items).Id);
         Assert.Equal(first, same);

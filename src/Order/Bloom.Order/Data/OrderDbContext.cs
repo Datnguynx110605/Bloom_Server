@@ -52,6 +52,8 @@ public sealed partial class OrderDbContext(DbContextOptions<OrderDbContext> opti
             e.HasIndex(x => x.Number).IsUnique().HasDatabaseName("ux_orders_number");
             e.HasIndex(x => new { x.Status, x.DeadlineAt }).HasFilter("status IN ('creating', 'pending_payment')").HasDatabaseName("ix_orders_sweeps");
             e.HasIndex(x => new { x.AccountId, x.CreatedAt }).IsDescending(false, true).HasDatabaseName("ix_orders_account_created");
+            e.HasIndex(x => new { x.Status, x.CreatedAt, x.Id }).HasDatabaseName("ix_orders_status_created_id"); // SearchOrders by status, scanned backward for created_at DESC, id DESC
+            e.HasIndex(x => new { x.CreatedAt, x.Id }).HasDatabaseName("ix_orders_created_id"); // SearchOrders unfiltered
             e.HasIndex(x => new { x.LaunchId, x.Status }).HasFilter("kind = 'launch'").HasDatabaseName("ix_orders_launch_status");
         });
 
@@ -141,6 +143,7 @@ public sealed partial class OrderDbContext(DbContextOptions<OrderDbContext> opti
             e.Property(x => x.UsesCount).HasDefaultValue(0);
             e.Property(x => x.Version).HasDefaultValue(0L);
             e.HasIndex(x => x.CodeNormalized).IsUnique().HasDatabaseName("ux_coupons_code_normalized");
+            e.HasIndex(x => new { x.CreatedAt, x.Id }).HasDatabaseName("ix_coupons_created_id"); // ListCoupons
         });
 
         mb.Entity<CouponScopeItem>(e =>

@@ -69,6 +69,12 @@ namespace Bloom.Fulfillment.Data.Migrations
 
                     b.HasKey("ShipmentId");
 
+                    b.HasIndex("CreatedAt", "ShipmentId")
+                        .HasDatabaseName("ix_delivery_failures_created_shipment");
+
+                    b.HasIndex("Status", "CreatedAt", "ShipmentId")
+                        .HasDatabaseName("ix_delivery_failures_status_created_shipment");
+
                     b.ToTable("delivery_failures", null, t =>
                         {
                             t.HasCheckConstraint("ck_delivery_failures_kind", "kind IN ('returned_to_sender', 'lost')");
@@ -275,6 +281,14 @@ namespace Bloom.Fulfillment.Data.Migrations
                         .IsUnique()
                         .HasDatabaseName("ux_pack_tasks_ref_id");
 
+                    b.HasIndex("CreatedAt", "Id")
+                        .HasDatabaseName("ix_pack_tasks_created_id")
+                        .HasFilter("NOT cancelled_before_arrival");
+
+                    b.HasIndex("Status", "CreatedAt", "Id")
+                        .HasDatabaseName("ix_pack_tasks_status_created_id")
+                        .HasFilter("NOT cancelled_before_arrival");
+
                     b.ToTable("pack_tasks", null, t =>
                         {
                             t.HasCheckConstraint("ck_pack_tasks_kind", "kind IN ('order', 'reship')");
@@ -413,6 +427,12 @@ namespace Bloom.Fulfillment.Data.Migrations
 
                     b.HasIndex("AccountId", "CreatedAt")
                         .HasDatabaseName("ix_return_requests_account_created");
+
+                    b.HasIndex("CreatedAt", "Id")
+                        .HasDatabaseName("ix_return_requests_created_id");
+
+                    b.HasIndex("Status", "CreatedAt", "Id")
+                        .HasDatabaseName("ix_return_requests_status_created_id");
 
                     b.ToTable("return_requests", null, t =>
                         {

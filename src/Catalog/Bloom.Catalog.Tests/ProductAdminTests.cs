@@ -377,16 +377,16 @@ public class ProductAdminTests(Containers containers)
 
         var all = await ListAsync("");
         Assert.Equal([newest.Id.ToString(), middle.Id.ToString(), oldest.Id.ToString()], Ids(all));
-        Assert.Equal(3, all.GetProperty("total").GetInt32());
         Assert.Equal([oldest.Id.ToString()], Ids(await ListAsync("?status=draft")));
         Assert.Equal([newest.Id.ToString(), oldest.Id.ToString()], Ids(await ListAsync($"?categoryId={phones.Id}")));
         Assert.Equal([oldest.Id.ToString()], Ids(await ListAsync($"?q={oldestSkus[0].Code.ToLowerInvariant()}")));
         Assert.Equal([middle.Id.ToString()], Ids(await ListAsync($"?q={middle.Slug.ToUpperInvariant()}")));
         Assert.Empty(Ids(await ListAsync("?q=%25"))); // LIKE wildcards are literal
 
-        var second = await ListAsync("?pageSize=2&page=2");
+        var first = await ListAsync("?pageSize=2");
+        var second = await ListAsync($"?pageSize=2&pageToken={Uri.EscapeDataString(first.GetProperty("nextPageToken").GetString()!)}");
         Assert.Equal([oldest.Id.ToString()], Ids(second));
-        Assert.Equal(3, second.GetProperty("total").GetInt32());
+        Assert.Equal("", second.GetProperty("nextPageToken").GetString()); // the last page has none
         Assert.Equal("physical", all.GetProperty("items")[0].GetProperty("kind").GetString());
 
         Assert.Equal("page_size", await FieldAsync(await t.SendAsync(HttpMethod.Get, $"{Admin}?pageSize=101", caller: Manager)));

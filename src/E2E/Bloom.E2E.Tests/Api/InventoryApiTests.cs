@@ -377,8 +377,10 @@ public sealed class InventoryApiTests
         var page = Items(await admin.Http.GetJsonAsync($"{Inv}/stock?{all}"));
         Assert.Equal(ids.Select(i => i.ToString()).Order(StringComparer.Ordinal), page.Select(i => Text(i, "skuId")));
 
-        var first = Items(await admin.Http.GetJsonAsync($"{Inv}/stock?{all}&pageSize=2"));
-        var second = Items(await admin.Http.GetJsonAsync($"{Inv}/stock?{all}&pageSize=2&page=2"));
+        var firstPage = await admin.Http.GetJsonAsync($"{Inv}/stock?{all}&pageSize=2");
+        var first = Items(firstPage);
+        var token = Text(firstPage, "nextPageToken");
+        var second = Items(await admin.Http.GetJsonAsync($"{Inv}/stock?{all}&pageSize=2&pageToken={Uri.EscapeDataString(token)}"));
         Assert.Equal(2, first.Length);
         Assert.Single(second);
         Assert.Equal(page.Select(i => Text(i, "skuId")), first.Concat(second).Select(i => Text(i, "skuId")));
@@ -399,7 +401,7 @@ public sealed class InventoryApiTests
         var admin = await Users.AdminAsync();
         await (await admin.Http.SendAsync(HttpMethod.Get, $"{Inv}/stock?pageSize=101")).ExpectValidationAsync("page_size");
         await (await admin.Http.SendAsync(HttpMethod.Get, $"{Inv}/stock?pageSize=-1")).ExpectValidationAsync("page_size");
-        await (await admin.Http.SendAsync(HttpMethod.Get, $"{Inv}/stock?page=-1")).ExpectValidationAsync("page");
+        await (await admin.Http.SendAsync(HttpMethod.Get, $"{Inv}/stock?pageToken=!!!")).ExpectValidationAsync("page_token");
         await (await admin.Http.SendAsync(HttpMethod.Get, $"{Inv}/stock?availableAtMost=-1")).ExpectValidationAsync("available_at_most");
         await (await admin.Http.SendAsync(HttpMethod.Get, $"{Inv}/stock?productId=nope")).ExpectValidationAsync("product_id");
         await (await admin.Http.SendAsync(HttpMethod.Get, $"{Inv}/stock?skuIds=nope")).ExpectValidationAsync("sku_ids");
@@ -417,9 +419,15 @@ public sealed class InventoryApiTests
         var all = Items(await admin.Http.GetJsonAsync($"{Inv}/ledger/{sku}"), "entries");
         Assert.Equal(3, all.Length);
         Assert.Equal(new[] { "adjusted", "adjusted", "received" }, all.Select(e => Text(e, "entryType")));
-        var newest = Items(await admin.Http.GetJsonAsync($"{Inv}/ledger/{sku}?pageSize=1"), "entries");
-        Assert.Equal(Id(all[0]), Id(Assert.Single(newest)));
-        Assert.Equal(Id(all[2]), Id(Assert.Single(Items(await admin.Http.GetJsonAsync($"{Inv}/ledger/{sku}?pageSize=1&page=3"), "entries"))));
+        var seen = new List<string>();
+        var token = "";
+        do // one entry per page, newest first, until the last page has no token
+        {
+            var body = await admin.Http.GetJsonAsync($"{Inv}/ledger/{sku}?pageSize=1&pageToken={Uri.EscapeDataString(token)}");
+            seen.Add(Id(Assert.Single(Items(body, "entries"))));
+            token = Text(body, "nextPageToken");
+        } while (token != "" && seen.Count < 10);
+        Assert.Equal(all.Select(Id), seen);
 
         var received = DateTimeOffset.Parse(Text(all[2], "createdAt"));
         var adjusted = DateTimeOffset.Parse(Text(all[1], "createdAt"));
@@ -431,7 +439,7 @@ public sealed class InventoryApiTests
 
         await (await admin.Http.SendAsync(HttpMethod.Get, $"{Inv}/ledger/nope")).ExpectValidationAsync("sku_id");
         await (await admin.Http.SendAsync(HttpMethod.Get, $"{Inv}/ledger/{sku}?pageSize=101")).ExpectValidationAsync("page_size");
-        await (await admin.Http.SendAsync(HttpMethod.Get, $"{Inv}/ledger/{sku}?page=-1")).ExpectValidationAsync("page");
+        await (await admin.Http.SendAsync(HttpMethod.Get, $"{Inv}/ledger/{sku}?pageToken=!!!")).ExpectValidationAsync("page_token");
     }
 
     // ---- helpers ----

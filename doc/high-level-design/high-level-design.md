@@ -7,7 +7,7 @@
 | **Status** | Approved (2026-11-14) |
 | **Last updated** | 2026-12-01 |
 | **Product design** | [doc/product-design](../product-design/00-overview.md) |
-| **Decision records** | [adr/](adr/README.md) (HLD-ADR-001 … 023) |
+| **Decision records** | [adr/](adr/README.md) (HLD-ADR-001 … 024) |
 
 ## Summary
 
@@ -228,6 +228,10 @@ Each provider sits behind an interface in its owning service ([HLD-ADR-018](adr/
 | Resend (cloud) / Mailpit (local) | notification | Transactional email | — |
 | Google OIDC | identity | Customer sign-in | OAuth redirect |
 
+### 7.4 Paged lists
+
+Every paged list takes `page_size` and an opaque `page_token`, and returns `next_page_token` (empty on the last page); there are no page numbers and no totals ([HLD-ADR-024](adr/HLD-ADR-024-cursor-pagination.md)).
+
 ## 8. Key flows
 
 ### 8.1 Launch: queue → checkout
@@ -405,6 +409,7 @@ The delivery-failure flow (ORD-R12, R13, R17) follows the same shape, also orche
 | [HLD-ADR-021](adr/HLD-ADR-021-checkout-latency-excludes-payment.md) | Checkout start latency (QA-03) excludes the payment call |
 | [HLD-ADR-022](adr/HLD-ADR-022-stripe-rate-limit.md) | Stripe rate limit sized to the launch admission rate |
 | [HLD-ADR-023](adr/HLD-ADR-023-cache-aside-read-caches.md) | Cache-aside read caches in every service (proposed) |
+| [HLD-ADR-024](adr/HLD-ADR-024-cursor-pagination.md) | Cursor (keyset) pagination for every list |
 
 ## 11. Risks
 

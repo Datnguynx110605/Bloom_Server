@@ -36,7 +36,7 @@ message ListCategoriesResponse {
   repeated Category categories = 1;
 }
 
-// `sort`: relevance (default) | price_asc | price_desc | newest | rating. `page` from 1 (0 = 1); `page_size` 1 to 48 (0 = 24).
+// `sort`: relevance (default) | price_asc | price_desc | newest | rating. `page_size` 1 to 48 (0 = 24); `page_token` is the previous page's `next_page_token`, for the same `sort` (empty = first page).
 // `option_value_ids`: values of one option type (by name) are ORed, types are ANDed, all on one active SKU.
 message SearchProductsRequest {
   string q = 1;
@@ -45,15 +45,17 @@ message SearchProductsRequest {
   optional int64 price_max = 4;
   repeated string option_value_ids = 5;
   string sort = 6;
-  int32 page = 7;
+  reserved 7;
+  reserved "page";
   int32 page_size = 8;
+  string page_token = 9;
 }
 
 message SearchProductsResponse {
   repeated ProductCard items = 1;
-  int32 total = 2;
-  int32 page = 3;
-  int32 page_size = 4;
+  reserved 2, 3, 4;
+  reserved "total", "page", "page_size";
+  string next_page_token = 5; // empty on the last page
 }
 
 message ProductCard {
@@ -111,15 +113,20 @@ message WarrantyPlan {
   int64 price_cents = 5;
 }
 
-// `page` from 1 (0 = 1).
+// Newest first. `page_size` 0 = 20, 1 to 50; `page_token` is the `next_page_token` of the previous page, "" for the first.
 message ListReviewsRequest {
   string product_id = 1;
-  int32 page = 2;
+  reserved 2;
+  reserved "page";
+  int32 page_size = 3;
+  string page_token = 4;
 }
 
 // `my_review` (any status, with `version`) is set only when the caller is a customer who has reviewed the product (owner item 5).
 message ListReviewsResponse {
   repeated Review reviews = 1;
-  int32 total = 2; // visible reviews
+  reserved 2;
+  reserved "total";
   optional Review my_review = 3;
+  string next_page_token = 4; // "" on the last page
 }

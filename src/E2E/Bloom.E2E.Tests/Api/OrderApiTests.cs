@@ -638,14 +638,17 @@ public sealed class OrderApiTests
         Assert.Equal(Text(newer, "number"), Text(list[0], "number"));
         Assert.Equal(Cents(newer, "totalCents"), Cents(list[0], "totalCents"));
         Assert.False(string.IsNullOrEmpty(Text(list[0], "createdAt")));
-        Assert.Equal(Text(older, "orderId"), Text(Assert.Single(Items(await customer.Http.GetJsonAsync("/api/orders?page=2&pageSize=1"), "items")), "id"));
-        Assert.Empty(Items(await customer.Http.GetJsonAsync("/api/orders?page=3&pageSize=1"), "items"));
+        var firstPage = await customer.Http.GetJsonAsync("/api/orders?pageSize=1");
+        Assert.Equal(Text(newer, "orderId"), Text(Assert.Single(Items(firstPage, "items")), "id"));
+        var secondPage = await customer.Http.GetJsonAsync($"/api/orders?pageSize=1&pageToken={Uri.EscapeDataString(Text(firstPage, "nextPageToken"))}");
+        Assert.Equal(Text(older, "orderId"), Text(Assert.Single(Items(secondPage, "items")), "id"));
+        Assert.Equal("", Text(secondPage, "nextPageToken")); // the last page has an empty token
         Assert.Empty(Items(await stranger.Http.GetJsonAsync("/api/orders"), "items"));
 
         await (await stranger.Http.SendAsync(HttpMethod.Get, $"/api/orders/{Text(older, "orderId")}")).ExpectErrorAsync(404, "NOT_FOUND"); // another customer's order
         await (await customer.Http.SendAsync(HttpMethod.Get, $"/api/orders/{Guid.NewGuid()}")).ExpectErrorAsync(404, "NOT_FOUND");
         await (await customer.Http.SendAsync(HttpMethod.Get, "/api/orders/not-a-uuid")).ExpectValidationAsync("order_id");
-        await (await customer.Http.SendAsync(HttpMethod.Get, "/api/orders?page=-1")).ExpectValidationAsync("page");
+        await (await customer.Http.SendAsync(HttpMethod.Get, "/api/orders?pageToken=!!!")).ExpectValidationAsync("page_token");
         await (await customer.Http.SendAsync(HttpMethod.Get, "/api/orders?pageSize=101")).ExpectValidationAsync("page_size");
     }
 
@@ -751,7 +754,7 @@ public sealed class OrderApiTests
         await (await admin.Http.SendAsync(HttpMethod.Get, "/api/admin/orders?status=bogus")).ExpectValidationAsync("status");
         await (await admin.Http.SendAsync(HttpMethod.Get, "/api/admin/orders?accountId=nope")).ExpectValidationAsync("account_id");
         await (await admin.Http.SendAsync(HttpMethod.Get, "/api/admin/orders?pageSize=101")).ExpectValidationAsync("page_size");
-        await (await admin.Http.SendAsync(HttpMethod.Get, "/api/admin/orders?page=-1")).ExpectValidationAsync("page");
+        await (await admin.Http.SendAsync(HttpMethod.Get, "/api/admin/orders?pageToken=!!!")).ExpectValidationAsync("page_token");
     }
 
     [Fact]
@@ -866,7 +869,7 @@ public sealed class OrderApiTests
         await (await admin.Http.SendAsync(HttpMethod.Put, "/api/admin/coupons/not-a-uuid", new { version = 1, type = "percent", value = 5, scope = "order" })).ExpectValidationAsync("coupon_id");
         await (await admin.Http.SendAsync(HttpMethod.Post, "/api/admin/coupons/not-a-uuid/deactivate", new { version = 1 })).ExpectValidationAsync("coupon_id");
         await (await admin.Http.SendAsync(HttpMethod.Get, "/api/admin/coupons?pageSize=101")).ExpectValidationAsync("page_size");
-        await (await admin.Http.SendAsync(HttpMethod.Get, "/api/admin/coupons?page=-1")).ExpectValidationAsync("page");
+        await (await admin.Http.SendAsync(HttpMethod.Get, "/api/admin/coupons?pageToken=!!!")).ExpectValidationAsync("page_token");
     }
 
     [Theory]

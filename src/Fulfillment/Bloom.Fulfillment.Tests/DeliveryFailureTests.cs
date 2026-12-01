@@ -524,7 +524,9 @@ public class DeliveryFailureTests(Containers containers)
         Assert.Equal(lost.ShipmentId.ToString(), Assert.Single(await ListAsync("?status=possibly_lost")).GetProperty("shipmentId").GetString());
         Assert.Equal(returned.ShipmentId.ToString(), Assert.Single(await ListAsync("?status=confirmed", TestCaller.Staff("admin"))).GetProperty("shipmentId").GetString());
         Assert.Empty(await ListAsync("?status=dismissed"));
-        Assert.Single(await ListAsync("?pageSize=1&page=2"));
+        using var firstPage = await t.SendAsync(HttpMethod.Get, $"{Admin}/failures?pageSize=1", caller: Support);
+        var next = Uri.EscapeDataString((await firstPage.OkJsonAsync()).GetProperty("nextPageToken").GetString()!);
+        Assert.Equal(returned.ShipmentId.ToString(), Assert.Single(await ListAsync($"?pageSize=1&pageToken={next}")).GetProperty("shipmentId").GetString());
         using (var bad = await t.SendAsync(HttpMethod.Get, $"{Admin}/failures?status=nope", caller: Support)) await bad.ExpectValidationAsync("status");
         using (var big = await t.SendAsync(HttpMethod.Get, $"{Admin}/failures?pageSize=101", caller: Support)) await big.ExpectValidationAsync("page_size");
 

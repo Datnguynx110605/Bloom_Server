@@ -1,3 +1,5 @@
+using Bloom.Shared.Paging;
+
 namespace Bloom.Fulfillment.Errors;
 
 /// <summary>Request-field parsing for the gRPC services (plan R10): a bad value is <c>VALIDATION_FAILED</c> naming the proto field.</summary>
@@ -18,12 +20,15 @@ public static class Inputs
             : throw FulfillmentErrors.Validation(field, $"{field} must be 1-32 letters or digits.");
     }
 
-    /// <summary><c>page</c> 0 is 1, <c>page_size</c> 0 is 50 and at most 100. Returns the row offset (capped at <c>int.MaxValue</c>, past any real table) and the page size.</summary>
-    public static (int Skip, int Take) Paging(int page, int pageSize)
+    /// <summary><c>page_size</c> 0 is 50 and at most 100.</summary>
+    public static int PageSize(int pageSize) =>
+        pageSize is < 0 or > MaxPageSize ? throw FulfillmentErrors.Validation("page_size", $"The page size is 1 to {MaxPageSize}.") : pageSize == 0 ? DefaultPageSize : pageSize;
+
+    /// <summary>The last row's <c>(created_at, id)</c> a <c>page_token</c> of the list <paramref name="tag"/> carries; null for the first page.</summary>
+    public static (DateTimeOffset At, Guid Id)? After(string token, string tag)
     {
-        if (page < 0) throw FulfillmentErrors.Validation("page", "The page must not be negative.");
-        if (pageSize is < 0 or > MaxPageSize) throw FulfillmentErrors.Validation("page_size", $"The page size is 1 to {MaxPageSize}.");
-        var size = pageSize == 0 ? DefaultPageSize : pageSize;
-        return ((int)Math.Min((Math.Max(page, 1) - 1L) * size, int.MaxValue), size);
+        if (token == "") return null;
+        try { return PageToken.Decode<DateTimeOffset, Guid>(token, tag); }
+        catch (InvalidPageTokenException) { throw FulfillmentErrors.Validation("page_token", PageToken.InvalidMessage); }
     }
 }

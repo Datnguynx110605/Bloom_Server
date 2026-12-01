@@ -197,18 +197,23 @@ message AdminGetProductRequest {
   string id = 1;
 }
 
-// `q` is a case-insensitive "contains" on name, slug or any SKU code.
+// `q` is a case-insensitive "contains" on name, slug or any SKU code. Most recently updated first. `page_size` 1 to 100 (0 = 50);
+// `page_token` is the `next_page_token` of the previous page, "" for the first.
 message AdminListProductsRequest {
   string status = 1;
   string category_id = 2;
   string q = 3;
-  int32 page = 4;
+  reserved 4;
+  reserved "page";
   int32 page_size = 5;
+  string page_token = 6;
 }
 
 message AdminListProductsResponse {
   repeated AdminProductSummary items = 1;
-  int32 total = 2;
+  reserved 2;
+  reserved "total";
+  string next_page_token = 3; // "" on the last page
 }
 
 message AdminProductSummary {
@@ -262,17 +267,21 @@ message AdminProduct {
   repeated string eligible_product_ids = 24; // plans only
 }
 
-// Newest first; `product_id` and `status` (visible | hidden) are optional filters. `page_size` 1 to 100 (0 = 50).
+// Newest first; `product_id` and `status` (visible | hidden) are optional filters. `page_size` 1 to 100 (0 = 50); `page_token` is the `next_page_token` of the previous page, "" for the first.
 message AdminListReviewsRequest {
   string product_id = 1;
   string status = 2;
-  int32 page = 3;
+  reserved 3;
+  reserved "page";
   int32 page_size = 4;
+  string page_token = 5;
 }
 
 message AdminListReviewsResponse {
   repeated AdminReview items = 1;
-  int32 total = 2;
+  reserved 2;
+  reserved "total";
+  string next_page_token = 3; // "" on the last page
 }
 
 // A review as staff see it: the storefront fields plus the author's account (empty once the account is deleted) and the moderation state.
