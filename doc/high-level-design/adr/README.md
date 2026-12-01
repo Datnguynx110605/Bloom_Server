@@ -31,3 +31,4 @@ Architecture decisions for Bloom's backend. Conventions and the MADR template ar
 | [HLD-ADR-021](HLD-ADR-021-checkout-latency-excludes-payment.md) | Checkout start latency excludes the payment call | Accepted | 2026-11-14 |
 | [HLD-ADR-022](HLD-ADR-022-stripe-rate-limit.md) | Stripe rate limit sized to the launch admission rate | Accepted | 2026-11-14 |
 | [HLD-ADR-023](HLD-ADR-023-cache-aside-read-caches.md) | Cache-aside read caches in every service | Accepted | 2026-12-01 |
+| [HLD-ADR-024](HLD-ADR-024-cursor-pagination.md) | Cursor (keyset) pagination for every list | Proposed | 2026-12-01 |

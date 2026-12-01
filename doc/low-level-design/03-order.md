@@ -72,7 +72,7 @@
 | `version` | `bigint` | default 0 |
 | `created_at`, `updated_at` | `timestamptz` | |
 
-Indexes: `(status, deadline_at) WHERE status IN ('creating','pending_payment')` (sweeps); `(account_id, created_at DESC)` (history); `(launch_id, status) WHERE kind = 'launch'` (release).
+Indexes: `(status, deadline_at) WHERE status IN ('creating','pending_payment')` (sweeps); `(account_id, created_at DESC)` (history, `ListMyOrders`, `SearchOrders` by account); `(launch_id, status) WHERE kind = 'launch'` (release); `(status, created_at, id)` `ix_orders_status_created_id` (`SearchOrders` by status, scanned backward) and `(created_at, id)` `ix_orders_created_id` (`SearchOrders` unfiltered), both added by [HLD-ADR-024](../high-level-design/adr/HLD-ADR-024-cursor-pagination.md).
 
 **`order_lines`** — PK `(order_id, line_no)`
 
@@ -131,6 +131,9 @@ Indexes: `(status, deadline_at) WHERE status IN ('creating','pending_payment')` 
 | `uses_count` | `int` | held + consumed; `CHECK (total_limit IS NULL OR uses_count <= total_limit)` |
 | `active` | `bool` | false after deactivation (PRM-R13) |
 | `version` | `bigint` | |
+| `created_at`, `updated_at` | `timestamptz` | |
+
+Index: `(created_at, id)` `ix_coupons_created_id` (`ListCoupons`, [HLD-ADR-024](../high-level-design/adr/HLD-ADR-024-cursor-pagination.md)).
 
 **`coupon_scope_items`**: `coupon_id`, `target_type` (`product` \| `category`), `target_id`.
 **`coupon_customer_usage`** — PK `(coupon_id, account_id)`: `uses_count`.
@@ -149,7 +152,7 @@ A cache only: Postgres stays the source of truth, and Redis down means a Postgre
 | `cart:{accountId}` | `GetCart`: the cart rows only (`carts.version`, `cart_lines`). Prices and availability are fetched live from catalog and inventory on every call (CHK-R18). | 60 s | `UpsertCartLine`, `RemoveCartLine`, the payment-succeeded consumer's cart cleanup, account deleted |
 | `order:{orderId}:customer` | `GetOrder`, customer view (masked). The key is the order's, not the caller's: a hit whose `account_id` is not the caller's is the same `NOT_FOUND` as an unknown order. | 60 s | Every writer of an order's columns, lines or history (below) |
 | `order:{orderId}:staff` | `GetOrder`, staff view | 10 min | Same as `order:{orderId}:customer` |
-| `orders:{accountId}` | hash, field = `{page}:{size}`: `ListMyOrders` page | 60 s from the hash's creation | Every status transition of the account's orders, including placement (`creating` → `pending_payment`) |
+| `orders:{accountId}` | hash, field = `{size}:{page_token}` (empty token = first page): `ListMyOrders` page | 60 s from the hash's creation | Every status transition of the account's orders, including placement (`creating` → `pending_payment`) |
 | `checkout-settings` | `GetCheckoutSettings` (staff) | 10 min | `SetExpressFee` |
 
 **Writers of an order's cached views** (both `order:{orderId}:*` keys, deleted after the transaction commits): every status transition (`Transitions`, which also deletes the account's `orders` hash); the return-requested and return-closed consumers when the order version moves; `ReturnDecided` (`returned_qty`); `RefundCompleted` (`refunded_cents`); `StockAllocated`; the launch-stage `released` batch; account deleted (`ship_to` masked, and the account's cart). `NOT_FOUND` (an unknown order, or one still `creating`) is never cached. A writer that only inserts a row no cached read could have seen (the checkout claim) deletes nothing. Checkout's own read of `express_fee_cents` stays live; only the staff `GetCheckoutSettings` is cached. `SearchOrders` and `ListCoupons` stay on Postgres.
@@ -164,11 +167,12 @@ A cache only: Postgres stays the source of truth, and Redis down means a Postgre
 | `UpsertCartLine` / `RemoveCartLine` | Customer | line → cart (optimistic `version`). `UpsertCartLine` identifies a line by (`kind`, `sku_id`) for products and (`kind`, `sku_id`, `parent_line_no`) for plans; `quantity` is absolute, 0 removes the line. Removing a device line (`RemoveCartLine` or quantity 0) removes its plan lines. Upsert checks through catalog `GetPricing`: `LAUNCH_ITEMS_IN_CART`, `SKU_NOT_BUYABLE`, `QUANTITY_LIMIT`, `WARRANTY_NOT_ELIGIBLE`. `version` is required on writes; an account with no cart row has version 0 |
 | `StartCheckout` | Customer | **`Idempotency-Key` required.** `source` = `cart` \| `launch{launch_id, pass_token, lines[]}`, `ship_to`, `shipping_option`, `coupon_code?` → `order_id`, `number`, totals, `payment_url`, `deadline_at` |
 | `GetOrder` | Customer (own), Support, Admin | `order_id` → order, lines, history. For a customer caller, history keeps `from`, `to`, `at` and `actor_type`; it drops `actor_id` unless it is the customer, and drops `reason` on rows with `actor_type = staff`. System rows keep their reason codes (for example `checkout_expired`), and customer rows keep theirs. Support and Admin see everything |
-| `ListMyOrders` | Customer | page → orders |
+| `ListMyOrders` | Customer | `page_size` 1–100 (default 50), `page_token` → orders, newest first by `(created_at DESC, id DESC)`, never `creating`, and `next_page_token` (empty on the last page). Keyset-paged ([HLD-ADR-024](../high-level-design/adr/HLD-ADR-024-cursor-pagination.md)); `VALIDATION_FAILED` on `page_size` or `page_token` |
 | `CancelOrder` | Customer | `order_id`, `version` → order |
 | `SupportCancelOrder` | Support, Admin | `order_id`, `reason`, `version` → order |
-| `SearchOrders` | Support, Admin | number / account / status → orders |
-| `CreateCoupon` / `UpdateCoupon` / `DeactivateCoupon` / `ListCoupons` | Catalog manager, Admin | coupon fields, `version`. `UpdateCoupon` edits every field except the code; `total_limit` below `uses_count` → `VALIDATION_FAILED` |
+| `SearchOrders` | Support, Admin | `number?`, `account_id?`, `status?` (any combination), `page_size`, `page_token` as `ListMyOrders` → orders (same order) and `next_page_token`. Indexes (§4.1): `(account_id, created_at)` for an account, `(status, created_at, id)` for a status, `(created_at, id)` for none; a number matches one row (`ux_orders_number`). An account with a status has no index of its own: the status filters while the account's walk runs |
+| `CreateCoupon` / `UpdateCoupon` / `DeactivateCoupon` | Catalog manager, Admin | coupon fields, `version`. `UpdateCoupon` edits every field except the code; `total_limit` below `uses_count` → `VALIDATION_FAILED` |
+| `ListCoupons` | Catalog manager, Admin | `active?`, `page_size`, `page_token` as `ListMyOrders` → coupons, newest first by `(created_at DESC, id DESC)`, and `next_page_token`. The seek walks `(created_at, id)`; `active` filters while it walks |
 | `GetCheckoutSettings` / `SetExpressFee` | Admin | `express_fee_cents`, `version` |
 | `HasUnsettledOrders` | identity | `account_id` → `bool` |
 

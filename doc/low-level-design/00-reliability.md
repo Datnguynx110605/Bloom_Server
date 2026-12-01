@@ -77,6 +77,7 @@ flowchart LR
 | Outbox writer, Idempotency guard, Concurrency helpers | API and worker (in-process calls) | The caller's database transaction |
 | Outbox relay, Consumer host, Retention purger | Worker deployment only | Database, RabbitMQ |
 | Topology | Worker startup (idempotent declarations) | RabbitMQ |
+| `Bloom.Shared.Paging` (`PageToken`) | API (in-process, plumbing like [§7.8](#78-read-cache-hld-adr-023)) | Opaque keyset page token for every paged list ([HLD-ADR-024](../high-level-design/adr/HLD-ADR-024-cursor-pagination.md)); no database or broker access |
 | DLQ admin | API deployment (gRPC service, Admin only) | RabbitMQ, database (audit via outbox) |
 
 ## 4. Data model
