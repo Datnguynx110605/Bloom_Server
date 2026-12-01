@@ -5,8 +5,10 @@ using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace Bloom.Fulfillment.Data;
 
-public sealed partial class FulfillmentDbContext(DbContextOptions<FulfillmentDbContext> options) : DbContext(options)
+public sealed partial class FulfillmentDbContext(DbContextOptions<FulfillmentDbContext> options) : DbContext(options), IAfterCommitContext
 {
+    public AfterCommitActions AfterCommit { get; } = new();
+
     public DbSet<PackTask> PackTasks => Set<PackTask>();
     public DbSet<PackTaskLine> PackTaskLines => Set<PackTaskLine>();
     public DbSet<PackTaskSerial> PackTaskSerials => Set<PackTaskSerial>();

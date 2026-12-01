@@ -1,3 +1,4 @@
+using Bloom.Fulfillment.Caching;
 using Bloom.Fulfillment.Data;
 using Bloom.Fulfillment.Errors;
 using Microsoft.EntityFrameworkCore;
@@ -8,7 +9,7 @@ namespace Bloom.Fulfillment.Domain;
 /// <c>delivery_failures</c> rows (plan R17, spec §4). Every method assumes the caller is in a transaction that holds the shipment's row lock
 /// (lock order: shipments → delivery_failures → …), so the guarded updates below cannot race.
 /// </summary>
-public sealed class Failures(FulfillmentDbContext db, ILogger<Failures> logger)
+public sealed class Failures(FulfillmentDbContext db, ILogger<Failures> logger, FulfillmentCache cache)
 {
     /// <summary>
     /// The shipment's and then its failure's row locks (lock order: shipments → delivery_failures), for the staff methods that read the failure's status before acting on it.
@@ -41,6 +42,7 @@ public sealed class Failures(FulfillmentDbContext db, ILogger<Failures> logger)
     /// <summary>Failure → <c>dismissed</c> (<c>dismissed_at</c> = now) and the shipment goes back to <c>previous_status</c>. Manual and automatic dismissal alike.</summary>
     public async Task DismissAsync(Guid shipmentId, CancellationToken ct)
     {
+        cache.DropFailures(db);
         var previous = (await db.Database.SqlQuery<string?>($"""
             UPDATE delivery_failures SET status = {FailureStatuses.Dismissed}, dismissed_at = now(), updated_at = now()
             WHERE shipment_id = {shipmentId} AND status = {FailureStatuses.PossiblyLost}
@@ -54,11 +56,14 @@ public sealed class Failures(FulfillmentDbContext db, ILogger<Failures> logger)
         if (moved != 1) throw new InvalidOperationException($"Shipment {shipmentId} is not possibly_lost.");
     }
 
-    private async Task UpsertAsync(Guid shipmentId, string kind, string status, string? previousStatus, CancellationToken ct) =>
+    private async Task UpsertAsync(Guid shipmentId, string kind, string status, string? previousStatus, CancellationToken ct)
+    {
+        cache.DropFailures(db);
         await db.Database.ExecuteSqlAsync($"""
             INSERT INTO delivery_failures (shipment_id, kind, status, previous_status, created_at, updated_at)
             VALUES ({shipmentId}, {kind}, {status}, {previousStatus}, now(), now())
             ON CONFLICT (shipment_id) DO UPDATE
             SET kind = EXCLUDED.kind, status = EXCLUDED.status, previous_status = EXCLUDED.previous_status, updated_at = EXCLUDED.updated_at
             """, ct);
+    }
 }

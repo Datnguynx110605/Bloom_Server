@@ -10,7 +10,7 @@ public static class Consume
 {
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
 
-    /// <summary>Runs a handler the way <c>ConsumerHost</c> does: own scope, one transaction, SaveChanges, commit (plan R22).</summary>
+    /// <summary>Runs a handler the way <c>ConsumerHost</c> does: own scope, one transaction, SaveChanges, commit (plan R22; so the cache interceptor runs).</summary>
     public static async Task Async<THandler>(TestFulfillment t, string messageType, object payload, Guid? messageId = null) where THandler : IMessageHandler
     {
         var ct = TestContext.Current.CancellationToken;
@@ -22,5 +22,6 @@ public static class Consume
         await scope.ServiceProvider.GetRequiredService<THandler>().HandleAsync(envelope, ct);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        await t.CacheSettledAsync();
     }
 }

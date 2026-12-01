@@ -10,6 +10,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
+using StackExchange.Redis;
 
 namespace Bloom.Fulfillment.Tests;
 
@@ -22,6 +23,9 @@ public sealed class TestFulfillmentOptions
 
     /// <summary>Extra services of the app (for example a DbContext interceptor), registered before the app's own.</summary>
     public Action<IServiceCollection>? ConfigureServices { get; set; }
+
+    /// <summary>Config keys applied after the defaults.</summary>
+    public Dictionary<string, string?> Config { get; } = [];
 }
 
 /// <summary>The fulfillment app built through <see cref="FulfillmentApp.Build"/> on <c>TestServer</c> (plan R1), on its own database (plan R23).</summary>
@@ -57,6 +61,9 @@ public sealed class TestFulfillment : IAsyncDisposable
     /// <summary>The connection string of the database (the app connects as its owner, plan R2).</summary>
     public required string ConnectionString { get; init; }
 
+    /// <summary>The host's own logical Redis database.</summary>
+    public required IDatabase Redis { get; init; }
+
     public IServiceProvider Services => _app.Services;
 
     public static async Task<TestFulfillment> StartAsync(Containers containers, Action<TestFulfillmentOptions>? configure = null)
@@ -71,8 +78,11 @@ public sealed class TestFulfillment : IAsyncDisposable
         var inventory = await FakeInventory.StartAsync();
         var shippo = new FakeShippo();
 
-        var config = DefaultConfig(connectionString, containers.RabbitMqUri, inventory.Address.ToString());
+        var redisDatabase = containers.NextRedisDatabase();
+
+        var config = DefaultConfig(connectionString, containers.RabbitMqUri, inventory.Address.ToString(), containers.RedisConnectionString(redisDatabase));
         config["Fulfillment:Mode"] = options.Mode;
+        foreach (var (key, value) in options.Config) config[key] = value;
 
         var app = FulfillmentApp.Build([], b =>
         {
@@ -98,14 +108,26 @@ public sealed class TestFulfillment : IAsyncDisposable
             Inventory = inventory,
             Shippo = shippo,
             ConnectionString = connectionString,
+            Redis = containers.Redis.GetDatabase(redisDatabase),
         };
     }
 
+    /// <summary>
+    /// Cache deletes are fire-and-forget on the host's connection. A PING on that connection returns only after every command sent before it
+    /// ran, so a test that reads Redis through its own connection afterwards sees the deletes.
+    /// </summary>
+    public async Task CacheSettledAsync()
+    {
+        try { await Services.GetRequiredService<IConnectionMultiplexer>().GetDatabase().PingAsync(); }
+        catch (Exception e) when (e is RedisException or TimeoutException) { } // Redis is down: no delete is pending
+    }
+
     /// <summary>Every key of plan R4 except <c>Mode</c>, with valid values.</summary>
-    internal static Dictionary<string, string?> DefaultConfig(string database, string rabbitMq, string inventory) => new()
+    internal static Dictionary<string, string?> DefaultConfig(string database, string rabbitMq, string inventory, string redis) => new()
     {
         ["Fulfillment:Database"] = database,
         ["Fulfillment:RabbitMq"] = rabbitMq,
+        ["Fulfillment:Redis"] = redis,
         ["Fulfillment:Inventory"] = inventory,
         ["Fulfillment:Shippo:ApiKey"] = "key-test",
         ["Fulfillment:Shippo:WebhookSecret"] = "secret-test",

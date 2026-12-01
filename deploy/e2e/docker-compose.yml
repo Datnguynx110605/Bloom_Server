@@ -60,6 +60,7 @@ services:
   notification-redis: {cpus: !reset null}
   order-redis: {cpus: !reset null}
   inventory-redis: {cpus: !reset null}
+  fulfillment-redis: {cpus: !reset null}
   launch-redis: {cpus: !reset null}
   db-init: {cpus: !reset null}
   migrate: {cpus: !reset null}

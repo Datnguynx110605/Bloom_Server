@@ -113,6 +113,7 @@ x-payment-env: &payment-env
 x-fulfillment-env: &fulfillment-env
   Fulfillment__Database: Host=postgres;Database=bloom_fulfillment;Username=bloom;Password=bloom;Maximum Pool Size=30
   Fulfillment__RabbitMq: amqp://bloom:bloom@rabbitmq:5672
+  Fulfillment__Redis: fulfillment-redis:6379
   Fulfillment__Inventory: http://inventory:8081
   Fulfillment__Shippo__ApiKey: ${LT_SHIPPO_API_KEY}
   Fulfillment__Shippo__WebhookSecret: ${LT_SHIPPO_WEBHOOK_SECRET}
@@ -220,6 +221,7 @@ services:
   notification-redis: *redis
   order-redis: *redis
   inventory-redis: *redis
+  fulfillment-redis: *redis
   launch-redis:
     <<: *redis
     command: ["redis-server", "--appendonly", "yes"]

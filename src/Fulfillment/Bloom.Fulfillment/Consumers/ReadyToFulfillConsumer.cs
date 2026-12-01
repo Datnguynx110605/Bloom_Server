@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Bloom.Fulfillment.Caching;
 using Bloom.Fulfillment.Data;
 using Bloom.Order.Contracts;
 using Bloom.Shared.Messaging;
@@ -11,7 +12,7 @@ namespace Bloom.Fulfillment.Consumers;
 /// A task already on <c>ref_id = order_id</c> (a duplicate delivery, or the cancellation marker of F-02) wins: nothing else is written.
 /// Runs in <c>ConsumerHost</c>'s transaction (plan R8); the lines are saved with it.
 /// </summary>
-public sealed class ReadyToFulfillConsumer(FulfillmentDbContext db) : IMessageHandler
+public sealed class ReadyToFulfillConsumer(FulfillmentDbContext db, FulfillmentCache cache) : IMessageHandler
 {
     public static ConsumerBinding[] Bindings { get; } = [ConsumerBinding.Event("order", OrderMessages.ReadyToFulfill)];
 
@@ -28,6 +29,7 @@ public sealed class ReadyToFulfillConsumer(FulfillmentDbContext db) : IMessageHa
             ON CONFLICT (ref_id) DO NOTHING
             """, ct) == 0)
             return;
+        cache.DropPackTasks(db);
 
         db.OrderAccounts.Add(new OrderAccount { OrderId = ready.OrderId, AccountId = ready.AccountId, ShippingCents = ready.ShippingCents, TotalCents = ready.TotalCents });
         foreach (var l in ready.Lines)

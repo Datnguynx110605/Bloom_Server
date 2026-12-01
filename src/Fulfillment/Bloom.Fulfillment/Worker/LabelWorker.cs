@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Bloom.Fulfillment.Caching;
 using Bloom.Fulfillment.Contracts;
 using Bloom.Fulfillment.Data;
 using Bloom.Fulfillment.Observability;
@@ -102,6 +103,7 @@ public sealed class LabelWorker(IServiceScopeFactory scopes, TimeProvider clock,
             WHERE id = {shipment.ReturnRequestId} AND status = {ReturnStatuses.Requested}
             """, ct) != 1)
             throw new InvalidOperationException($"Return {shipment.ReturnRequestId} is not requested although its label was just bought; the expiry takes the shipment's lock first."); // cannot happen
+        await services.GetRequiredService<FulfillmentCache>().DropReturnAsync(db, shipment.ReturnRequestId!.Value, ct); // its label_url is on the return view too
         services.GetRequiredService<OutboxWriter>().PublishEvent(FulfillmentMessages.ReturnLabelIssued, new ReturnLabelIssuedV1(shipment.OrderId, shipment.ReturnRequestId!.Value, labelUrl));
         await db.SaveChangesAsync(ct);
     }

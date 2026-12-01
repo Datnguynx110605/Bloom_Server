@@ -1,9 +1,11 @@
+using Bloom.Fulfillment.Caching;
 using Bloom.Fulfillment.Contracts;
 using Bloom.Fulfillment.Context;
 using Bloom.Fulfillment.Data;
 using Bloom.Fulfillment.Domain;
 using Bloom.Fulfillment.Errors;
 using Bloom.Fulfillment.V1;
+using Bloom.Shared.Caching;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using ReturnRequest = Bloom.Fulfillment.Data.ReturnRequest;
@@ -22,10 +24,14 @@ public sealed partial class WarehouseService
         var (skip, take) = Inputs.Paging(request.Page, request.PageSize);
         if (request.HasStatus && !ReturnStatuses.All.Contains(request.Status)) throw FulfillmentErrors.Validation("status", "Not a return status.");
 
-        var returns = db.ReturnRequests.AsNoTracking();
-        if (request.HasStatus) returns = returns.Where(r => r.Status == request.Status);
-        var page = await returns.OrderBy(r => r.CreatedAt).ThenBy(r => r.Id).Skip(skip).Take(take).Select(ReturnRow.Select).ToListAsync(context.CancellationToken);
-        return new ListReturnsResponse { Items = { await Views.ReturnsAsync(db, page, context.CancellationToken) } };
+        var ct = context.CancellationToken;
+        return await reads.GetOrLoadFieldAsync("list_returns", CacheKeys.Returns, $"{(request.HasStatus ? request.Status : "")}:{skip}:{take}", ListReturnsResponse.Parser, ReadCache.Shared, async () =>
+        {
+            var returns = db.ReturnRequests.AsNoTracking();
+            if (request.HasStatus) returns = returns.Where(r => r.Status == request.Status);
+            var page = await returns.OrderBy(r => r.CreatedAt).ThenBy(r => r.Id).Skip(skip).Take(take).Select(ReturnRow.Select).ToListAsync(ct);
+            return new ListReturnsResponse { Items = { await Views.ReturnsAsync(db, page, ct) } };
+        });
     }
 
     /// <summary><c>label_issued | in_transit | expired → received</c> (RET-R15: a parcel that arrives after expiry is inspected and decided as usual, D33) in one guarded update (R9); zero rows: the status says why.</summary>
@@ -36,15 +42,16 @@ public sealed partial class WarehouseService
         var ct = context.CancellationToken;
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var updated = await db.Database.SqlQuery<Guid>($"""
+        var updated = await db.Database.SqlQuery<ReturnOwner>($"""
             UPDATE return_requests SET status = {ReturnStatuses.Received}, version = version + 1, updated_at = now()
             WHERE id = {returnId} AND status IN ({ReturnStatuses.LabelIssued}, {ReturnStatuses.InTransit}, {ReturnStatuses.Expired})
-            RETURNING order_id AS "Value"
+            RETURNING order_id AS "OrderId", account_id AS "AccountId"
             """).ToListAsync(ct);
         if (updated.Count == 0) throw await WrongReturnStateAsync(db, returnId, "label_issued, in_transit or expired", ct);
 
-        outbox.PublishEvent(FulfillmentMessages.ReturnReceived, new ReturnReceivedV1(updated[0], returnId));
-        audit.Record(caller.UserId, caller.Role!, "fulfillment.receive-return", "return_request", returnId.ToString(), new { orderId = updated[0] });
+        cache.DropReturns(db, updated[0].AccountId);
+        outbox.PublishEvent(FulfillmentMessages.ReturnReceived, new ReturnReceivedV1(updated[0].OrderId, returnId));
+        audit.Record(caller.UserId, caller.Role!, "fulfillment.receive-return", "return_request", returnId.ToString(), new { orderId = updated[0].OrderId });
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return await Views.ReturnAsync(db, returnId, ct);
@@ -106,6 +113,7 @@ public sealed partial class WarehouseService
             unit.InspectionResult = serial is not null && (!shipped.Contains((serial, unit.LineNo)) || held.Contains(serial)) ? InspectionResults.WrongItem : given[unit.UnitNo].Result;
             unit.InspectionNotes = given[unit.UnitNo].Notes.Length == 0 ? null : given[unit.UnitNo].Notes;
         }
+        await cache.DropReturnAsync(db, returnId, ct);
         audit.Record(caller.UserId, caller.Role!, "fulfillment.record-inspection", "return_request", returnId.ToString(), new { orderId });
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);

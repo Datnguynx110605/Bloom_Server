@@ -15,7 +15,7 @@ namespace Bloom.Fulfillment.Tests;
 
 public class ShellTests(Containers containers)
 {
-    private static readonly Dictionary<string, string?> Valid = TestFulfillment.DefaultConfig("Host=localhost;Database=unused", "amqp://localhost:5672", "http://localhost:8080");
+    private static readonly Dictionary<string, string?> Valid = TestFulfillment.DefaultConfig("Host=localhost;Database=unused", "amqp://localhost:5672", "http://localhost:8080", "localhost:6379");
 
     private static WebApplication Build(string mode, Dictionary<string, string?>? overrides = null)
     {

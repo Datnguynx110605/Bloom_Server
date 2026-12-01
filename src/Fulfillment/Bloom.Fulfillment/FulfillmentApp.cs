@@ -1,3 +1,4 @@
+using Bloom.Fulfillment.Caching;
 using Bloom.Fulfillment.Consumers;
 using Bloom.Fulfillment.Data;
 using Bloom.Fulfillment.Domain;
@@ -7,7 +8,9 @@ using Bloom.Fulfillment.Shippo;
 using Bloom.Fulfillment.Worker;
 using Bloom.Inventory.Contracts;
 using Bloom.Shared;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Observability;
+using Bloom.Shared.Persistence;
 using Google.Protobuf.Reflection;
 using Google.Rpc;
 using Microsoft.EntityFrameworkCore;
@@ -42,7 +45,9 @@ public static class FulfillmentApp
         builder.Services.AddSingleton(options);
         builder.Services.TryAddSingleton(TimeProvider.System); // tests register a fake first (plan R3)
         builder.Services.AddSingleton<FulfillmentMetrics>();
-        builder.Services.AddDbContext<FulfillmentDbContext>(o => o.UseNpgsql(options.Database));
+        builder.Services.AddSingleton<AfterCommitInterceptor>();
+        builder.Services.AddDbContext<FulfillmentDbContext>((sp, o) => o.UseNpgsql(options.Database).AddInterceptors(sp.GetRequiredService<AfterCommitInterceptor>()));
+        builder.Services.AddSingleton(_ => BloomRedis.Connect(options.Redis)).AddBloomReadCache().AddSingleton<FulfillmentCache>(); // both modes: the consumers, webhook and workers drop the cached views
         var bloom = builder.Services.AddBloom<FulfillmentDbContext>(o =>
         {
             o.ServiceName = "fulfillment";

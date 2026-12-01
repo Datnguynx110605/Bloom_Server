@@ -7,6 +7,7 @@ public sealed class FulfillmentOptions
     /// <summary>Connection string of the database owner: fulfillment has no restricted role (plan R2).</summary>
     public string Database { get; set; } = "";
     public string RabbitMq { get; set; } = "";
+    public string Redis { get; set; } = "";
     /// <summary>Absolute URL of inventory's gRPC endpoint.</summary>
     public string Inventory { get; set; } = "";
     public ShippoOptions Shippo { get; set; } = new();
@@ -22,6 +23,7 @@ public sealed class FulfillmentOptions
             throw Bad("Fulfillment:Mode", $"must be 'api' or 'worker', not '{Mode}'");
         Require("Fulfillment:Database", Database);
         Require("Fulfillment:RabbitMq", RabbitMq);
+        Require("Fulfillment:Redis", Redis);
         Require("Fulfillment:Inventory", Inventory);
         if (!Uri.TryCreate(Inventory, UriKind.Absolute, out _)) throw Bad("Fulfillment:Inventory", "must be an absolute URL");
         Require("Fulfillment:Shippo:ApiKey", Shippo.ApiKey);

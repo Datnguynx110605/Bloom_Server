@@ -125,8 +125,11 @@ public static class Seed
     }
 
     /// <summary>One pass of the label worker (the API-mode test host doesn't run it, plan R23).</summary>
-    public static Task RunLabelWorkerAsync(TestFulfillment t) =>
-        ActivatorUtilities.CreateInstance<LabelWorker>(t.Services).RunOnceAsync(TestContext.Current.CancellationToken);
+    public static async Task RunLabelWorkerAsync(TestFulfillment t)
+    {
+        await ActivatorUtilities.CreateInstance<LabelWorker>(t.Services).RunOnceAsync(TestContext.Current.CancellationToken);
+        await t.CacheSettledAsync();
+    }
 
     /// <summary><see cref="PackedAsync"/> plus one label worker pass: the outbound shipment is <c>label_ready</c>.</summary>
     public static async Task<(Guid TaskId, Guid ShipmentId)> LabelReadyAsync(TestFulfillment t, OrderReadyToFulfillV1 order, params string[] serials)
@@ -142,6 +145,7 @@ public static class Seed
         t.Shippo.SetTracking(tracking, status);
         var body = $$$"""{"event":"track_updated","data":{"tracking_number":"{{{tracking}}}"}}""";
         using var response = await t.Http.PostAsync("/webhooks/shippo/secret-test", new StringContent(body, Encoding.UTF8, "application/json"), TestContext.Current.CancellationToken);
+        await t.CacheSettledAsync();
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 

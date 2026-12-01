@@ -1,3 +1,4 @@
+using Bloom.Fulfillment.Caching;
 using Bloom.Fulfillment.Contracts;
 using Bloom.Fulfillment.Context;
 using Bloom.Fulfillment.Data;
@@ -5,6 +6,7 @@ using Bloom.Fulfillment.Domain;
 using Bloom.Fulfillment.Errors;
 using Bloom.Fulfillment.V1;
 using Bloom.Inventory.Contracts;
+using Bloom.Shared.Caching;
 using Bloom.Shared.Idempotency;
 using Bloom.Shared.Messaging;
 using Bloom.Shared.Persistence;
@@ -20,7 +22,7 @@ namespace Bloom.Fulfillment.Services;
 /// <summary>05-fulfillment §3 component <c>Support API</c>: <c>Deciders</c> only (plan R7).</summary>
 public sealed class SupportService(
     FulfillmentDbContext db, IdempotencyGuard guard, RefundEngine refunds, Failures failures, InventoryCalls inventory, Audit audit, OutboxWriter outbox,
-    IServiceScopeFactory scopes, ILogger<SupportService> logger)
+    IServiceScopeFactory scopes, ILogger<SupportService> logger, ReadCache reads, FulfillmentCache cache)
     : FulfillmentSupport.FulfillmentSupportBase
 {
     /// <summary>
@@ -49,13 +51,14 @@ public sealed class SupportService(
     private async Task<DecideReturnResponse> DecideAsync(Caller caller, Guid returnId, Dictionary<int, UnitDecision> decisions, CancellationToken ct)
     {
         var now = await db.Database.NowAsync(ct);
-        var orderIds = await db.Database.SqlQuery<Guid>($"""
+        var decided = await db.Database.SqlQuery<ReturnOwner>($"""
             UPDATE return_requests SET status = {ReturnStatuses.Decided}, version = version + 1, updated_at = {now}
             WHERE id = {returnId} AND status = {ReturnStatuses.Inspected}
-            RETURNING order_id AS "Value"
+            RETURNING order_id AS "OrderId", account_id AS "AccountId"
             """).ToListAsync(ct);
-        if (orderIds.Count == 0) throw await WarehouseService.WrongReturnStateAsync(db, returnId, "inspected", ct);
-        var orderId = orderIds[0];
+        if (decided.Count == 0) throw await WarehouseService.WrongReturnStateAsync(db, returnId, "inspected", ct);
+        var orderId = decided[0].OrderId;
+        cache.DropReturns(db, decided[0].AccountId);
 
         // The state check comes first, so a decided return says INVALID_RETURN_STATE (its plan units would fail the coverage check). The units are read under the return's row lock: inspection is final.
         var units = await db.ReturnUnits.Where(u => u.ReturnId == returnId).OrderBy(u => u.UnitNo).ToListAsync(ct);
@@ -145,10 +148,14 @@ public sealed class SupportService(
         var (skip, take) = Inputs.Paging(request.Page, request.PageSize);
         if (request.HasStatus && !FailureStatuses.All.Contains(request.Status)) throw FulfillmentErrors.Validation("status", "Not a delivery failure status.");
 
-        var rows = db.DeliveryFailures.AsNoTracking();
-        if (request.HasStatus) rows = rows.Where(f => f.Status == request.Status);
-        var page = await rows.OrderBy(f => f.CreatedAt).ThenBy(f => f.ShipmentId).Skip(skip).Take(take).Select(FailureRow.Select).ToListAsync(context.CancellationToken);
-        return new ListDeliveryFailuresResponse { Items = { await Views.FailuresAsync(db, page, context.CancellationToken) } };
+        var ct = context.CancellationToken;
+        return await reads.GetOrLoadFieldAsync("list_delivery_failures", CacheKeys.DeliveryFailures, $"{(request.HasStatus ? request.Status : "")}:{skip}:{take}", ListDeliveryFailuresResponse.Parser, ReadCache.Shared, async () =>
+        {
+            var rows = db.DeliveryFailures.AsNoTracking();
+            if (request.HasStatus) rows = rows.Where(f => f.Status == request.Status);
+            var page = await rows.OrderBy(f => f.CreatedAt).ThenBy(f => f.ShipmentId).Skip(skip).Take(take).Select(FailureRow.Select).ToListAsync(ct);
+            return new ListDeliveryFailuresResponse { Items = { await Views.FailuresAsync(db, page, ct) } };
+        });
     }
 
     /// <summary>
@@ -238,6 +245,8 @@ public sealed class SupportService(
             throw FulfillmentErrors.Error(FulfillmentErrors.InvalidState, "The failure is no longer open.");
         }
         var task = await MarkLostAsync(shipment, ct);
+        cache.DropFailures(db);
+        cache.DropPackTasks(db);
 
         var reship = new PackTask
         {
@@ -277,6 +286,14 @@ public sealed class SupportService(
     public override async Task<Coverage> GetCoverage(GetCoverageRequest request, ServerCallContext context)
     {
         Caller.From(context).RequireStaff(Caller.Deciders);
-        return await Views.CoverageAsync(db, Inputs.Serial(request.Serial, "serial"), null, context.CancellationToken);
+        var serial = Inputs.Serial(request.Serial, "serial");
+        var ct = context.CancellationToken;
+        var now = default(DateTimeOffset); // the database's now() of the load that fills the entry
+        return await reads.GetOrLoadAsync("get_coverage", CacheKeys.StaffCoverage(serial), Coverage.Parser, c => Views.CoverageTtl(c, now, ReadCache.Shared), async () =>
+        {
+            var (coverage, _, dbNow) = await Views.LoadCoverageAsync(db, serial, ct);
+            now = dbNow;
+            return coverage;
+        });
     }
 }

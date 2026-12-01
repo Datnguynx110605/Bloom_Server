@@ -1,3 +1,4 @@
+using Bloom.Fulfillment.Caching;
 using Bloom.Fulfillment.Contracts;
 using Bloom.Fulfillment.Data;
 using Bloom.Identity.Contracts;
@@ -12,7 +13,7 @@ namespace Bloom.Fulfillment.Consumers;
 /// D31 (05-fulfillment §6.7): the account's return requests still in <c>requested</c> become <c>expired</c> (their unbought label voided, so the label worker never picks them up) and
 /// <c>return-closed</c> (reason <c>expired</c>) is published for each. Lock order as the expiry sweep: shipments, then return_requests.
 /// </summary>
-public sealed class AccountDeletedConsumer(FulfillmentDbContext db, OutboxWriter outbox) : IMessageHandler
+public sealed class AccountDeletedConsumer(FulfillmentDbContext db, OutboxWriter outbox, FulfillmentCache cache) : IMessageHandler
 {
     public static ConsumerBinding[] Bindings { get; } = [ConsumerBinding.Event("identity", IdentityMessages.AccountDeleted)];
 
@@ -43,6 +44,7 @@ public sealed class AccountDeletedConsumer(FulfillmentDbContext db, OutboxWriter
             WHERE account_id = {accountId} AND status = {ReturnStatuses.Requested}
             RETURNING id AS "Id", order_id AS "OrderId"
             """).ToListAsync(ct);
+        if (closed.Count > 0) cache.DropReturns(db, accountId);
         foreach (var r in closed)
         {
             await db.Database.ExecuteSqlAsync($"""

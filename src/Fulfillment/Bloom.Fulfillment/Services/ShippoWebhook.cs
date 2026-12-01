@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Bloom.Fulfillment.Caching;
 using Bloom.Fulfillment.Contracts;
 using Bloom.Fulfillment.Data;
 using Bloom.Fulfillment.Domain;
@@ -38,7 +39,7 @@ public static class ShippoWebhook
 
     private static async Task<IResult> HandleAsync(
         string secret, HttpRequest request, FulfillmentOptions options, FulfillmentMetrics metrics, IShippo shippo, FulfillmentDbContext db, Failures failures, Handover handover,
-        OutboxWriter outbox, ILoggerFactory loggers, CancellationToken ct)
+        OutboxWriter outbox, FulfillmentCache cache, ILoggerFactory loggers, CancellationToken ct)
     {
         if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(secret), Encoding.UTF8.GetBytes(options.Shippo.WebhookSecret)))
         {
@@ -71,7 +72,7 @@ public static class ShippoWebhook
         try
         {
             var status = await shippo.GetTrackingStatusAsync(tracking, ct); // FR-04
-            var changed = await ApplyAsync(shipmentId.Value, status, db, failures, handover, outbox, metrics, logger, ct);
+            var changed = await ApplyAsync(shipmentId.Value, status, db, failures, handover, outbox, cache, metrics, logger, ct);
             metrics.Webhook(changed ? "applied" : "unchanged");
             return Results.Ok();
         }
@@ -105,7 +106,7 @@ public static class ShippoWebhook
 
     /// <summary>Locks the shipment, then applies the re-fetched status. Returns whether the shipment's status changed.</summary>
     private static async Task<bool> ApplyAsync(
-        Guid id, ShippoTracking carrier, FulfillmentDbContext db, Failures failures, Handover handover, OutboxWriter outbox, FulfillmentMetrics metrics, ILogger logger, CancellationToken ct)
+        Guid id, ShippoTracking carrier, FulfillmentDbContext db, Failures failures, Handover handover, OutboxWriter outbox, FulfillmentCache cache, FulfillmentMetrics metrics, ILogger logger, CancellationToken ct)
     {
         var tracking = carrier.Status;
         double? handoverSeconds = null; // R21, recorded once the transaction committed
@@ -165,9 +166,10 @@ public static class ShippoWebhook
                     UPDATE return_requests SET status = {ReturnStatuses.InTransit}, version = version + 1, updated_at = {now}
                     WHERE id = {s.ReturnRequestId} AND status = {ReturnStatuses.LabelIssued}
                     """, ct);
+                await cache.DropReturnAsync(db, s.ReturnRequestId!.Value, ct);
                 break;
             case ShipmentStatuses.Delivered when s.Direction == Directions.Outbound:
-                await DeliveredAsync(s, db, outbox, now, ct);
+                await DeliveredAsync(s, db, outbox, cache, now, ct);
                 break;
         }
         await db.SaveChangesAsync(ct);
@@ -191,14 +193,15 @@ public static class ShippoWebhook
     };
 
     /// <summary>Order delivered, its pending coverages active from now for their months, and <c>shipment-delivered</c> (lock order: order_accounts → warranty_coverages).</summary>
-    private static async Task DeliveredAsync(Shipment s, FulfillmentDbContext db, OutboxWriter outbox, DateTimeOffset now, CancellationToken ct)
+    private static async Task DeliveredAsync(Shipment s, FulfillmentDbContext db, OutboxWriter outbox, FulfillmentCache cache, DateTimeOffset now, CancellationToken ct)
     {
         await db.Database.ExecuteSqlAsync($"UPDATE order_accounts SET delivered_at = {now} WHERE order_id = {s.OrderId}", ct);
-        await db.Database.ExecuteSqlAsync($"""
+        cache.DropCoverage(db, await db.Database.SqlQuery<string>($"""
             UPDATE warranty_coverages
             SET status = {CoverageStatuses.Active}, starts_at = {now}, ends_at = ({now} AT TIME ZONE 'UTC' + make_interval(months => coverage_months)) AT TIME ZONE 'UTC'
             WHERE order_id = {s.OrderId} AND status = {CoverageStatuses.PendingDelivery}
-            """, ct);
+            RETURNING serial AS "Value"
+            """).ToListAsync(ct));
         var refId = await db.PackTasks.AsNoTracking().Where(p => p.Id == s.PackTaskId).Select(p => p.RefId).SingleAsync(ct);
         outbox.PublishEvent(FulfillmentMessages.ShipmentDelivered, new ShipmentDeliveredV1(s.OrderId, refId, now));
     }
