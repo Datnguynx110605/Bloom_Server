@@ -181,20 +181,19 @@ public sealed class PublicService(CatalogDbContext db, CatalogCache cache, ReadC
     }
 
     /// <summary>
-    /// The predicate for the rows strictly after <paramref name="after"/> under the sort's <c>ORDER BY</c> (NULLS LAST, then <c>p.id</c>),
-    /// from the spec's <c>After(i)</c>; <paramref name="p"/> turns a value into a parameter placeholder.
+    /// The predicate for the rows strictly after <paramref name="after"/> under the <c>ORDER BY</c> (NULLS LAST, then <c>p.id</c>) of the two
+    /// sorts without an index, rating and relevance with text, from the spec's <c>After(i)</c>; <paramref name="p"/> turns a value into a
+    /// parameter placeholder. The indexed sorts seek with <see cref="QueryAsync"/>'s two bounded queries instead.
     /// </summary>
-    private static string SeekAfter(string sort, string? tsquery, object?[] after, Func<object, string> p)
+    private static string SeekAfter(string sort, string tsquery, object?[] after, Func<object, string> p)
     {
         string? V(int i) => after[i] is { } value ? p(value) : null;
         (string Sql, bool Desc, bool Nullable, string? Value)[] keys = sort switch
         {
-            "price_asc" or "price_desc" => [("p.min_price_cents", sort == "price_desc", true, V(0))],
             // The ratio is null when the count is 0, as the column's is.
             "rating" => [("p.rating_sum::numeric / NULLIF(p.rating_count, 0)", true, true, (int)after[1]! == 0 ? null : $"{p(after[0]!)}::numeric / NULLIF({p(after[1]!)}, 0)"),
                 ("p.rating_count", true, false, V(1))],
-            "relevance" when tsquery is not null => [($"ts_rank_cd(p.search_vector, {tsquery})", true, false, V(0)), ("p.published_at", true, true, V(1))],
-            _ => [("p.published_at", true, true, V(0))],
+            _ => [($"ts_rank_cd(p.search_vector, {tsquery})", true, false, V(0)), ("p.published_at", true, true, V(1))],
         };
         return After(0);
 
@@ -264,20 +263,41 @@ public sealed class PublicService(CatalogDbContext db, CatalogCache cache, ReadC
             "relevance" when tsquery is not null => $"ts_rank_cd(p.search_vector, {tsquery}) DESC, p.published_at DESC NULLS LAST",
             _ => "p.published_at DESC NULLS LAST", // newest; relevance without text
         };
-        if (after is not null) where.Add(SeekAfter(r.Sort, tsquery, after, P));
-        var filter = string.Join(" AND ", where);
         var rank = r.Sort == "relevance" && tsquery is not null ? $"ts_rank_cd(p.search_vector, {tsquery})" : "NULL::real"; // SqlQueryRaw needs every column
 
-        // Only constants and numbered placeholders are concatenated into the SQL; every value travels as a parameter.
-        var pageSql = $"""
-            SELECT p.id AS "Id", p.slug AS "Slug", p.name AS "Name", p.min_price_cents AS "MinPriceCents", p.rating_sum AS "RatingSum",
-              p.rating_count AS "RatingCount", p.launch_stage AS "LaunchStage", p.published_at AS "PublishedAt", {rank} AS "Rank",
-              (SELECT i.storage_key FROM product_images i WHERE i.product_id = p.id AND i.status = 'ready' ORDER BY i.position, i.id LIMIT 1) AS "ImageKey"
-            FROM products p WHERE {filter}
-            ORDER BY {order}, p.id
-            LIMIT {P(r.PageSize + 1)}
-            """;
-        var rows = await db.Database.SqlQueryRaw<CardRow>(pageSql, [.. args]).ToListAsync(ct);
+        // The filters plus an optional seek predicate, in the sort's order. Only constants and numbered placeholders are concatenated into
+        // the SQL; every value travels as a parameter.
+        async Task<List<CardRow>> FetchAsync(string? seek, int limit)
+        {
+            var pageSql = $"""
+                SELECT p.id AS "Id", p.slug AS "Slug", p.name AS "Name", p.min_price_cents AS "MinPriceCents", p.rating_sum AS "RatingSum",
+                  p.rating_count AS "RatingCount", p.launch_stage AS "LaunchStage", p.published_at AS "PublishedAt", {rank} AS "Rank",
+                  (SELECT i.storage_key FROM product_images i WHERE i.product_id = p.id AND i.status = 'ready' ORDER BY i.position, i.id LIMIT 1) AS "ImageKey"
+                FROM products p WHERE {string.Join(" AND ", seek is null ? where : where.Append(seek))}
+                ORDER BY {order}, p.id
+                LIMIT {P(limit)}
+                """;
+            return await db.Database.SqlQueryRaw<CardRow>(pageSql, [.. args]).ToListAsync(ct);
+        }
+
+        var size1 = r.PageSize + 1;
+        List<CardRow> rows;
+        if (after is null) rows = await FetchAsync(null, size1);
+        else if (r.Sort == "rating" || (tsquery is not null && r.Sort == "relevance")) rows = await FetchAsync(SeekAfter(r.Sort, tsquery!, after, P), size1); // no index (G2): the full predicate
+        else
+        {
+            // An indexed sort seeks on its leading key (spec G2): a bounded range first, then the nulls, which sort last. A cursor in the nulls
+            // only has the nulls after it.
+            var (key, desc) = r.Sort switch { "price_asc" => ("p.min_price_cents", false), "price_desc" => ("p.min_price_cents", true), _ => ("p.published_at", true) };
+            var id = P(after[^1]!);
+            if (after[0] is not { } value) rows = await FetchAsync($"{key} IS NULL AND p.id > {id}", size1);
+            else
+            {
+                var at = P(value);
+                rows = await FetchAsync($"{key} {(desc ? "<=" : ">=")} {at} AND ({key} {(desc ? "<" : ">")} {at} OR p.id > {id})", size1);
+                if (rows.Count < size1) rows.AddRange(await FetchAsync($"{key} IS NULL", size1 - rows.Count));
+            }
+        }
 
         result.Items.AddRange(rows.Take(r.PageSize).Select(c =>
         {
