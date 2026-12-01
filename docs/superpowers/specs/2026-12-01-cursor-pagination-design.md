@@ -9,7 +9,7 @@ Offset paging (`page`, `page_size` → `OFFSET (page-1)*size`) makes Postgres re
 ## Goals
 
 - G1. Every paged list endpoint takes `page_size` + `page_token` and returns `next_page_token`; an empty `next_page_token` means the last page.
-- G2. A page read costs one index seek plus `page_size + 1` rows, whatever the depth, for every list whose sort has an index (see §Indexes).
+- G2. A page read costs one index seek plus `page_size + 1` rows, whatever the depth, when the list's filters are absent or are the leading columns of its index (see the endpoint table). Filters that are not indexed (`AdminListProducts.q`, `ListStockLevels` stock filters, `ListCoupons.active`, `SearchOrders` account + status together, search category / price range / options) are applied while the seek walks the index: still no `OFFSET`, but a selective filter reads more rows. Search by `relevance` and `rating` ranks every match (no index orders by them).
 - G3. One shared token codec in `Bloom.Shared`, replacing the three hand-written copies (identity, launch, notification).
 - G4. Docs as built: a new HLD ADR for the convention, LLD list rows, read-cache key tables and index lists updated.
 
@@ -38,8 +38,8 @@ Offset paging (`page`, `page_size` → `OFFSET (page-1)*size`) makes Postgres re
 
 | | Approach | Trade-off |
 |---|---|---|
-| **A (chosen)** | Shared `PageToken` codec in `Bloom.Shared`; each endpoint writes its own seek predicate (LINQ, or SQL for search) and fetches `page_size + 1` rows | ~17 short hand-written seek predicates, each easy to read and test; one token format and one error |
-| B | Keep per-service token helpers like today's three | 3 copies become ~17; error texts and edge cases drift |
+| **A (chosen)** | Shared `PageToken` codec in `Bloom.Shared`; each endpoint writes its own seek predicate (LINQ, or SQL for search) and fetches `page_size + 1` rows | 16 short hand-written seek predicates, each easy to read and test; one token format and one error |
+| B | Keep per-service token helpers like today's three | 3 copies become 16; error texts and edge cases drift |
 | C | Generic keyset engine that derives the seek from the `OrderBy` chain | Fewer lines per endpoint but opaque; still cannot cover search's raw SQL, nullable price or the rating ratio |
 
 Owner picked **A**.
@@ -52,7 +52,7 @@ Owner picked **A**.
 | O2 | `total` is dropped from every response (`SearchProductsResponse`, `ListReviewsResponse`, `AdminListProductsResponse`, `AdminListReviewsResponse`); `SearchProductsResponse.page` / `page_size` go too. The end of a list = empty `next_page_token`. |
 | O3 | `SearchProducts` gets a true keyset for every sort: the token carries the last row's sort value(s) + id. |
 | O4 | `AdminListProducts` keeps "newest-updated first": keyset on `(updated_at, id)`. A product edited during paging may be skipped or repeated once (accepted). |
-| O5 | Approved proposals: scope (14 offset lists switch, 3 cursor lists move to the shared codec, unpaged lists stay unpaged); request = `page_size` (today's limits and defaults) + `page_token`; old fields removed and reserved; opaque base64url token, an unreadable token or one made for another list / sort → `VALIDATION_FAILED` on `page_token`; an index per list matching filter + sort + `id`; new HLD-ADR-024 and LLD updates. |
+| O5 | Approved proposals: scope (13 offset lists switch, 3 cursor lists move to the shared codec — 16 in total, the endpoint table; unpaged lists stay unpaged); request = `page_size` (today's limits and defaults) + `page_token`; old fields removed and reserved; opaque base64url token, an unreadable token or one made for another list / sort → `VALIDATION_FAILED` on `page_token`; an index per list matching filter + sort + `id`; new HLD-ADR-024 and LLD updates. |
 | O6 | Approach A. |
 
 ## Design
@@ -83,8 +83,8 @@ Sort orders are today's, made total by the trailing id. "Index" = the index the 
 | inventory | `GetLedger` | Warehouse, Admin | `created_at DESC, id DESC` | 50 / 100 | `(sku_id, created_at, id)` exists |
 | catalog | `ListReviews` | Public | `created_at DESC, id DESC` | 20 / 50 (gains `page_size`) | `(product_id, created_at)` exists |
 | catalog | `AdminListReviews` | Support, Admin | `created_at DESC, id DESC` | 50 / 100 | `(product_id, created_at)` exists (product filter); **new** `(status, created_at, id)`; **new** `(created_at, id)` |
-| catalog | `AdminListProducts` | Catalog manager, Admin | `updated_at DESC, id ASC` | 50 / 100 | **new** `(updated_at, id)` (filters `status`, `category_id`, `q` apply on the walk) |
-| catalog | `SearchProducts` | Public | per sort, below | 24 / 48 | existing `min_price_cents`, `published_at`; none for relevance / rating |
+| catalog | `AdminListProducts` | Catalog manager, Admin | `updated_at DESC, id ASC` | 50 / 100 | **new** `(updated_at DESC, id ASC)` (mixed direction: `IsDescending(true, false)`; filters `status`, `category_id`, `q` apply on the walk) |
+| catalog | `SearchProducts` | Public | per sort, below | 24 / 48 | **new** partial indexes for `price_asc`, `price_desc`, `newest` (below); none for relevance / rating |
 | identity | `QueryAuditLog` | Admin | `occurred_at DESC, id DESC` | 50 / 200 | exists; moves to the shared codec |
 | launch | `AdminListLaunches` | Catalog manager, Admin | `created_at DESC, id DESC` | 20 / 100 | small table; moves to the shared codec |
 | notification | `ListNotifications` | Customer | `created_at DESC, id DESC` | fixed 20 (no `page_size`, unchanged) | `(account_id, created_at)` exists; moves to the shared codec |
@@ -107,6 +107,7 @@ The token tag is `search:<sort>`; a token made under another sort → `VALIDATIO
 - Relevance must still rank every text match (no index orders by `ts_rank_cd`); the gain there is only the rows not returned. Recorded in the ADR.
 - The search read cache key (`search:{catalogVersion}:{hash(request)}`) hashes the canonical request, which now holds `page_token` instead of `page`; a catalog write still retires every cached page.
 - The count query is removed (O2).
+- Indexes (builder-check call, under O5 "an index per list matching filter + sort + id"): three **new** partial indexes on `products`, each `WHERE` the public-visibility predicate of `Visibility.PublicProductSql` (immutable, so allowed in a partial index): `(min_price_cents ASC NULLS LAST, id ASC)`, `(min_price_cents DESC NULLS LAST, id ASC)`, `(published_at DESC NULLS LAST, id ASC)`. They **replace** `ix_products_min_price_cents` and `ix_products_published_at` (single-column ascending: a backward scan gives NULLS FIRST, so they cannot serve the DESC NULLS LAST sorts; no other query uses them). 08-catalog §4.1 updated as built.
 
 ### Proto changes
 
@@ -129,6 +130,14 @@ One EF migration per service that gets new indexes (order, fulfillment, catalog)
 ## Tests (TDD per task)
 
 Per list endpoint: first page with `next_page_token` when more rows exist; following the token returns the next rows with no gap or repeat; last page has an empty token; rows that tie on the sort timestamp are split correctly across pages; unreadable token and token of another list → `VALIDATION_FAILED` on `page_token`; `page_size` bounds unchanged. Search: every sort across ≥ 3 pages including NULL prices / unpublished / unrated products, and a token from another sort rejected. Shared codec: round-trip of every value type, null, tamper and wrong-tag cases. Schema tests assert the new indexes. E2E API tests updated to the new fields so they compile (not run: no stack, same as PR #27). No load tests.
+
+## Settled after the builder check (builder's calls, owner may correct)
+
+- B1. Search gets the three partial indexes above and loses the two single-column ones (O5 applied to search).
+- B2. Mixed-direction sorts (`AdminListProducts`, search) get indexes with matching per-column direction; same-direction sorts use plain ascending indexes (scanned backward for DESC).
+- B3. The endpoint table is authoritative: "exists" indexes without a trailing `id` (`(account_id, created_at)` for orders and returns, `(product_id, created_at)` for reviews, notifications) stay; ties on `created_at` inside one account or product are few and sorted in memory.
+- B4. G2 holds for unfiltered and indexed-filter reads (G2 text above); tests assert the indexes exist and pages are correct, not row-read counts.
+- B5. Scope count: 13 offset lists + 3 cursor lists = 16 (the endpoint table).
 
 ## Left to the builder
 
