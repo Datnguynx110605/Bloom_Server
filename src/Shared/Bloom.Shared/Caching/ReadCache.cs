@@ -41,6 +41,9 @@ public sealed class ReadCache(IConnectionMultiplexer redis, ReadMetrics metrics)
     public static readonly TimeSpan Shared = TimeSpan.FromMinutes(10);
     public static readonly TimeSpan PerUser = TimeSpan.FromSeconds(60);
 
+    /// <summary>Random 90-100% of <paramref name="ttl"/>, so entries filled together do not expire together (spec Layer 1, HLD-ADR-023). Downward only: the configured TTL stays the staleness bound.</summary>
+    public static TimeSpan Spread(TimeSpan ttl) => ttl * (0.9 + 0.1 * Random.Shared.NextDouble());
+
     /// <summary><c>RedisTimeoutException</c> (a connected but slow Redis) derives from <see cref="TimeoutException"/>, not <see cref="RedisException"/>.</summary>
     public static bool IsRedisFailure(Exception e) => e is RedisException or TimeoutException;
 
@@ -55,7 +58,7 @@ public sealed class ReadCache(IConnectionMultiplexer redis, ReadMetrics metrics)
         ReadThroughAsync(endpoint, db => db.StringGetAsync(key), parser, load, (db, value) =>
         {
             var t = ttl(value);
-            if (t > TimeSpan.Zero) db.StringSet(key, value.ToByteArray(), t, flags: CommandFlags.FireAndForget);
+            if (t > TimeSpan.Zero) db.StringSet(key, value.ToByteArray(), Spread(t), flags: CommandFlags.FireAndForget);
         });
 
     /// <summary>One field of a hash that a single <see cref="Delete"/> drops; the hash TTL is set only when the hash is created.</summary>
@@ -63,7 +66,7 @@ public sealed class ReadCache(IConnectionMultiplexer redis, ReadMetrics metrics)
         ReadThroughAsync(endpoint, db => db.HashGetAsync(hash, field), parser, load, (db, value) =>
         {
             db.HashSet(hash, field, value.ToByteArray(), flags: CommandFlags.FireAndForget);
-            db.KeyExpire(hash, ttl, ExpireWhen.HasNoExpiry, CommandFlags.FireAndForget);
+            db.KeyExpire(hash, Spread(ttl), ExpireWhen.HasNoExpiry, CommandFlags.FireAndForget);
         });
 
     /// <summary>Fire-and-forget: never awaited, never logged, never throws.</summary>

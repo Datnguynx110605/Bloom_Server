@@ -46,7 +46,7 @@ public sealed class CatalogCache(IConnectionMultiplexer redis, ReadCache reads)
 
     public async Task SetAsync(string key, IMessage value)
     {
-        try { await redis.GetDatabase().StringSetAsync(key, value.ToByteArray(), Ttl); }
+        try { await redis.GetDatabase().StringSetAsync(key, value.ToByteArray(), ReadCache.Spread(Ttl)); }
         catch (Exception e) when (ReadCache.IsRedisFailure(e)) { }
     }
 

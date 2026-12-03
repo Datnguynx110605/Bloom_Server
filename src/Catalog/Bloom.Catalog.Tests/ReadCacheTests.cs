@@ -229,6 +229,23 @@ public class ReadCacheTests(Containers containers)
     }
 
     [Fact]
+    public async Task Product_ttl_is_spread()
+    {
+        await using var t = await TestCatalog.StartAsync(containers);
+        var category = await Seed.CategoryAsync(t);
+        var ttls = new List<double>();
+        for (var i = 0; i < 10; i++)
+        {
+            var (product, _) = await Seed.ProductAsync(t, category.Id);
+            await (await t.SendAsync(HttpMethod.Get, $"/api/catalog/products/{product.Id}")).OkJsonAsync();
+            var ttl = (await t.Redis.KeyTimeToLiveAsync(CatalogCache.ProductKey(product.Id)))!.Value;
+            Assert.InRange(ttl, TimeSpan.FromSeconds(538), TimeSpan.FromSeconds(600));
+            ttls.Add(Math.Round(ttl.TotalSeconds));
+        }
+        Assert.True(ttls.Distinct().Count() > 1);
+    }
+
+    [Fact]
     public async Task Redis_down_new_reads_still_served()
     {
         await using var t = await TestCatalog.StartAsync(containers, o => o.Config["Catalog:Redis"] = "127.0.0.1:1,abortConnect=false,connectTimeout=200");

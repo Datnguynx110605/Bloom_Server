@@ -57,6 +57,35 @@ public class ReadCacheTests(Containers containers) : IAsyncLifetime
     }
 
     [Fact]
+    public void Spread_stays_within_ninety_to_hundred_percent_and_varies()
+    {
+        var samples = Enumerable.Range(0, 1000).Select(_ => ReadCache.Spread(ReadCache.Shared)).ToList();
+        Assert.All(samples, s => Assert.InRange(s, ReadCache.Shared * 0.9, ReadCache.Shared));
+        Assert.True(samples.Distinct().Count() > 1);
+    }
+
+    [Fact]
+    public async Task String_and_hash_ttls_are_spread_below_the_configured_ttl()
+    {
+        var db = _redis.GetDatabase();
+        var strings = Enumerable.Range(0, 20).Select(_ => NewKey()).ToList();
+        var hashes = Enumerable.Range(0, 20).Select(_ => NewKey()).ToList();
+        foreach (var k in strings) await _cache.GetOrLoadAsync("e", k, ChargeResponse.Parser, ReadCache.Shared, () => Task.FromResult(Charge("c")));
+        foreach (var h in hashes) await _cache.GetOrLoadFieldAsync("e", h, "f", ChargeResponse.Parser, ReadCache.Shared, () => Task.FromResult(Charge("c")));
+
+        // The stores are fire-and-forget: wait for the last hash TTL before reading.
+        await Poll.UntilAsync(async () => await db.KeyTimeToLiveAsync(hashes[^1]) is not null, 5, () => "the last hash TTL set");
+        var stringTtls = new List<double>();
+        foreach (var k in strings.Concat(hashes))
+        {
+            var ttl = (await db.KeyTimeToLiveAsync(k))!.Value;
+            Assert.InRange(ttl, ReadCache.Shared * 0.9 - TimeSpan.FromSeconds(2), ReadCache.Shared);
+            if (strings.Contains(k)) stringTtls.Add(Math.Round(ttl.TotalSeconds));
+        }
+        Assert.True(stringTtls.Distinct().Count() > 1);
+    }
+
+    [Fact]
     public async Task An_unreadable_cached_value_is_a_miss_that_is_overwritten()
     {
         var key = NewKey();

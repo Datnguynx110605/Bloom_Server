@@ -10,8 +10,8 @@ public class CategoryTests(Containers containers)
     private const string Public = "/api/catalog/categories";
     private static readonly TestCaller Manager = TestCaller.Staff("catalog_manager");
 
-    /// <summary>A SET or SETEX command in the RESP bytes a client sent (the handshake's CLIENT SETNAME has another length).</summary>
-    private static readonly System.Text.RegularExpressions.Regex Set = new(@"\$(3\r\nSET|5\r\nSETEX)\r\n");
+    /// <summary>A SET, SETEX or PSETEX command in the RESP bytes a client sent (the handshake's CLIENT SETNAME has another length).</summary>
+    private static readonly System.Text.RegularExpressions.Regex Set = new(@"\$(3\r\nSET|5\r\nSETEX|6\r\nPSETEX)\r\n");
 
     private static Task<HttpResponseMessage> CreateAsync(TestCatalog t, string name, string slug, string? parentId = null, TestCaller? caller = null) =>
         t.SendAsync(HttpMethod.Post, Admin, new { parentId, name, slug, sortOrder = 0 }, caller ?? Manager);
@@ -207,7 +207,7 @@ public class CategoryTests(Containers containers)
             o => o.Config["Catalog:Redis"] = $"127.0.0.1:{proxy.Port},defaultDatabase={containers.NextRedisDatabase()}");
         await (await CreateAsync(t, "Before", "before")).OkJsonAsync(); // connects through the proxy
         await (await t.SendAsync(HttpMethod.Get, Public)).OkJsonAsync(); // healthy: GET miss, then SET
-        Assert.Matches(Set, proxy.Received); // StackExchange.Redis writes a value with expiry as SETEX
+        Assert.Matches(Set, proxy.Received); // StackExchange.Redis writes a value with expiry as SETEX, or PSETEX when the TTL is spread to a fraction of a second (spec Layer 1)
 
         proxy.Stalled = true;
         proxy.Reset();
