@@ -32,3 +32,4 @@ Architecture decisions for Bloom's backend. Conventions and the MADR template ar
 | [HLD-ADR-022](HLD-ADR-022-stripe-rate-limit.md) | Stripe rate limit sized to the launch admission rate | Accepted | 2026-11-14 |
 | [HLD-ADR-023](HLD-ADR-023-cache-aside-read-caches.md) | Cache-aside read caches in every service | Accepted | 2026-12-01 |
 | [HLD-ADR-024](HLD-ADR-024-cursor-pagination.md) | Cursor (keyset) pagination for every list | Accepted | 2026-12-01 |
+| [HLD-ADR-025](HLD-ADR-025-cache-stampede-protection.md) | Cache stampede protection: TTL spread and per-pod miss merging (amends HLD-ADR-023) | Proposed | 2026-12-04 |
