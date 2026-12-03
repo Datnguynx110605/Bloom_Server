@@ -38,6 +38,8 @@ public static class BloomRedis
 /// </summary>
 public sealed class ReadCache(IConnectionMultiplexer redis, ReadMetrics metrics)
 {
+    private readonly MissMerger _merger = new(); // ReadCache is a singleton, so this is per pod
+
     public static readonly TimeSpan Shared = TimeSpan.FromMinutes(10);
     public static readonly TimeSpan PerUser = TimeSpan.FromSeconds(60);
 
@@ -50,24 +52,24 @@ public sealed class ReadCache(IConnectionMultiplexer redis, ReadMetrics metrics)
     /// <summary>Lower-hex SHA-256 of the request, the field of a per-request hash. Callers sort repeated fields first.</summary>
     public static string Field(IMessage request) => Convert.ToHexStringLower(SHA256.HashData(request.ToByteArray()));
 
-    public Task<T> GetOrLoadAsync<T>(string endpoint, string key, MessageParser<T> parser, TimeSpan ttl, Func<Task<T>> load) where T : class, IMessage<T> =>
-        GetOrLoadAsync(endpoint, key, parser, _ => ttl, load);
+    public Task<T> GetOrLoadAsync<T>(string endpoint, string key, MessageParser<T> parser, TimeSpan ttl, Func<Task<T>> load, CancellationToken ct = default) where T : class, IMessage<T> =>
+        GetOrLoadAsync(endpoint, key, parser, _ => ttl, load, ct);
 
     /// <param name="ttl">Computed from the loaded value; a TTL of zero or less stores nothing. The store is fire-and-forget.</param>
-    public Task<T> GetOrLoadAsync<T>(string endpoint, string key, MessageParser<T> parser, Func<T, TimeSpan> ttl, Func<Task<T>> load) where T : class, IMessage<T> =>
-        ReadThroughAsync(endpoint, db => db.StringGetAsync(key), parser, load, (db, value) =>
+    public Task<T> GetOrLoadAsync<T>(string endpoint, string key, MessageParser<T> parser, Func<T, TimeSpan> ttl, Func<Task<T>> load, CancellationToken ct = default) where T : class, IMessage<T> =>
+        ReadThroughAsync(endpoint, key, db => db.StringGetAsync(key), parser, load, (db, value) =>
         {
             var t = ttl(value);
             if (t > TimeSpan.Zero) db.StringSet(key, value.ToByteArray(), Spread(t), flags: CommandFlags.FireAndForget);
-        });
+        }, ct);
 
     /// <summary>One field of a hash that a single <see cref="Delete"/> drops; the hash TTL is set only when the hash is created.</summary>
-    public Task<T> GetOrLoadFieldAsync<T>(string endpoint, string hash, string field, MessageParser<T> parser, TimeSpan ttl, Func<Task<T>> load) where T : class, IMessage<T> =>
-        ReadThroughAsync(endpoint, db => db.HashGetAsync(hash, field), parser, load, (db, value) =>
+    public Task<T> GetOrLoadFieldAsync<T>(string endpoint, string hash, string field, MessageParser<T> parser, TimeSpan ttl, Func<Task<T>> load, CancellationToken ct = default) where T : class, IMessage<T> =>
+        ReadThroughAsync(endpoint, $"{hash}\0{field}", db => db.HashGetAsync(hash, field), parser, load, (db, value) =>
         {
             db.HashSet(hash, field, value.ToByteArray(), flags: CommandFlags.FireAndForget);
             db.KeyExpire(hash, Spread(ttl), ExpireWhen.HasNoExpiry, CommandFlags.FireAndForget);
-        });
+        }, ct);
 
     /// <summary>Fire-and-forget: never awaited, never logged, never throws.</summary>
     public void Delete(params RedisKey[] keys)
@@ -81,8 +83,9 @@ public sealed class ReadCache(IConnectionMultiplexer redis, ReadMetrics metrics)
     public void DeleteAfterCommit(IAfterCommitContext context, params RedisKey[] keys) =>
         context.AfterCommit.Add(() => { Delete(keys); return Task.CompletedTask; });
 
-    private async Task<T> ReadThroughAsync<T>(string endpoint, Func<IDatabase, Task<RedisValue>> get, MessageParser<T> parser,
-        Func<Task<T>> load, Action<IDatabase, T> store) where T : class, IMessage<T>
+    /// <param name="identity">What concurrent misses are merged by (spec Layer 2): the key, or hash and field joined by a NUL, so a string key never collides with a hash field.</param>
+    private async Task<T> ReadThroughAsync<T>(string endpoint, string identity, Func<IDatabase, Task<RedisValue>> get, MessageParser<T> parser,
+        Func<Task<T>> load, Action<IDatabase, T> store, CancellationToken ct) where T : class, IMessage<T>
     {
         var start = Stopwatch.GetTimestamp();
         var db = redis.GetDatabase();
@@ -100,12 +103,14 @@ public sealed class ReadCache(IConnectionMultiplexer redis, ReadMetrics metrics)
         catch (Exception e) when (IsRedisFailure(e)) { getFailed = true; }
         catch (InvalidProtocolBufferException) { } // unreadable entry: a miss, the store below overwrites it
 
-        var value = await load();
-        if (!getFailed)
+        // The merger does not guard the store, so the Redis-failure catch stays inside it: Redis failing is a miss, never a failed request.
+        Func<T, Task>? merged = getFailed ? null : loaded =>
         {
-            try { store(db, value); }
+            try { store(db, loaded); }
             catch (Exception e) when (IsRedisFailure(e)) { }
-        }
+            return Task.CompletedTask;
+        };
+        var value = (await _merger.LoadAsync(identity, parser, async () => (T?)await load(), merged, ct))!;
         metrics.Record(endpoint, false, Stopwatch.GetElapsedTime(start).TotalSeconds);
         return value;
     }
