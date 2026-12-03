@@ -3,12 +3,14 @@ using Bloom.Catalog.Caching;
 using Bloom.Catalog.Consumers;
 using Bloom.Catalog.Contracts;
 using Bloom.Catalog.Data;
+using Bloom.Catalog.Domain;
 using Bloom.Catalog.Worker;
 using Bloom.Identity.Contracts;
 using Bloom.Launch.Contracts;
 using Bloom.Shared.Caching;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using StackExchange.Redis;
 
 namespace Bloom.Catalog.Tests;
@@ -259,5 +261,107 @@ public class ReadCacheTests(Containers containers)
             Assert.Equal(1, (await (await ListReviewsAsync(t, product.Id)).OkJsonAsync()).GetProperty("reviews").GetArrayLength());
             Assert.Equal(1, (await (await ListReviewsAsync(t, product.Id, TestCaller.Customer(account))).OkJsonAsync()).GetProperty("reviews").GetArrayLength());
         }
+    }
+
+    /// <summary>
+    /// Holds <c>ACCESS EXCLUSIVE</c> on <paramref name="table"/> while the requests start, so every miss that reaches Postgres waits on the lock
+    /// (spec Layer 2). Asserts how many backends of this database wait, then releases and returns the responses.
+    /// </summary>
+    private static async Task<HttpResponseMessage[]> OverlapAsync(TestCatalog t, string table, int waiting, Func<Task<HttpResponseMessage>[]> start)
+    {
+        await using var conn = new NpgsqlConnection(t.ConnectionString);
+        await conn.OpenAsync(Ct);
+        await using var tx = await conn.BeginTransactionAsync(Ct);
+        async Task<long> WaitingAsync()
+        {
+            // Outside the lock's transaction: a transaction keeps the first pg_stat_activity snapshot it reads.
+            await using var observer = new NpgsqlConnection(t.ConnectionString);
+            await observer.OpenAsync(Ct);
+            await using var cmd = new NpgsqlCommand("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'", observer);
+            return (long)(await cmd.ExecuteScalarAsync(Ct))!;
+        }
+
+        Task<HttpResponseMessage>[] requests;
+        try
+        {
+            await using (var lockCmd = new NpgsqlCommand($"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE", conn, tx)) await lockCmd.ExecuteNonQueryAsync(Ct);
+            requests = start();
+            await Poll.UntilAsync(async () => await WaitingAsync() >= waiting, 10, $"{waiting} backends waiting on {table}");
+            await Task.Delay(500, Ct); // a merge that failed would show its extra queries by now
+            Assert.Equal(waiting, await WaitingAsync());
+        }
+        finally { await tx.CommitAsync(CancellationToken.None); } // always release, so a failed assertion cannot hang the module
+        return await Task.WhenAll(requests);
+    }
+
+    private static Task<HttpResponseMessage>[] Send(TestCatalog t, string path, int times = 8) =>
+        [.. Enumerable.Range(0, times).Select(_ => t.SendAsync(HttpMethod.Get, path))];
+
+    private static async Task AssertSameBodiesAsync(HttpResponseMessage[] responses)
+    {
+        var bodies = new List<string>();
+        foreach (var r in responses)
+        {
+            Assert.Equal(System.Net.HttpStatusCode.OK, r.StatusCode);
+            bodies.Add(await r.Content.ReadAsStringAsync(Ct));
+        }
+        Assert.Single(bodies.Distinct());
+    }
+
+    [Fact]
+    public async Task Concurrent_list_categories_misses_run_one_query()
+    {
+        await using var t = await TestCatalog.StartAsync(containers);
+        await Seed.CategoryAsync(t);
+
+        await AssertSameBodiesAsync(await OverlapAsync(t, "categories", 1, () => Send(t, "/api/catalog/categories")));
+    }
+
+    [Fact]
+    public async Task Concurrent_get_product_misses_run_one_query()
+    {
+        await using var t = await TestCatalog.StartAsync(containers);
+        var (product, _) = await Seed.ProductAsync(t, (await Seed.CategoryAsync(t)).Id);
+
+        await AssertSameBodiesAsync(await OverlapAsync(t, "products", 1, () => Send(t, $"/api/catalog/products/{product.Id}")));
+
+        Assert.True(await t.Redis.KeyExistsAsync(CatalogCache.ProductKey(product.Id)));
+    }
+
+    [Fact]
+    public async Task Concurrent_get_product_of_hidden_product_all_not_found()
+    {
+        await using var t = await TestCatalog.StartAsync(containers);
+        var (product, _) = await Seed.ProductAsync(t, (await Seed.CategoryAsync(t)).Id, status: ProductStatuses.Draft);
+
+        var responses = await OverlapAsync(t, "products", 1, () => Send(t, $"/api/catalog/products/{product.Id}"));
+
+        Assert.All(responses, r => Assert.Equal(System.Net.HttpStatusCode.NotFound, r.StatusCode));
+        Assert.False(await t.Redis.KeyExistsAsync(CatalogCache.ProductKey(product.Id)));
+    }
+
+    [Fact]
+    public async Task Concurrent_search_misses_run_one_query()
+    {
+        await using var t = await TestCatalog.StartAsync(containers);
+        await Seed.ProductAsync(t, (await Seed.CategoryAsync(t)).Id);
+        using var metrics = new MetricCapture(t.Services);
+
+        await AssertSameBodiesAsync(await OverlapAsync(t, "products", 1, () => Send(t, "/api/catalog/products")));
+
+        Assert.Equal(1, metrics.Count("search_seconds"));
+    }
+
+    [Fact]
+    public async Task Redis_down_concurrent_searches_merge_on_request_hash()
+    {
+        await using var t = await TestCatalog.StartAsync(containers, o => o.Config["Catalog:Redis"] = "127.0.0.1:1,abortConnect=false,connectTimeout=200");
+        await Seed.ProductAsync(t, (await Seed.CategoryAsync(t)).Id);
+        using var metrics = new MetricCapture(t.Services);
+
+        var responses = await OverlapAsync(t, "products", 2, () => [.. Send(t, "/api/catalog/products"), .. Send(t, "/api/catalog/products?pageSize=5", 1)]);
+
+        Assert.All(responses, r => Assert.Equal(System.Net.HttpStatusCode.OK, r.StatusCode));
+        Assert.Equal(2, metrics.Count("search_seconds"));
     }
 }
