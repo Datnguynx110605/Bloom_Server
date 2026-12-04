@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| **Status** | Proposed |
+| **Status** | Accepted |
 | **Date** | 2026-12-04 |
 | **Deciders** | Project owner |
 | **Amends** | [HLD-ADR-023](HLD-ADR-023-cache-aside-read-caches.md) (D3 and "No in-process cache") |

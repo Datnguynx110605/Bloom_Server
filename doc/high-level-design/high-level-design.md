@@ -408,9 +408,9 @@ The delivery-failure flow (ORD-R12, R13, R17) follows the same shape, also orche
 | [HLD-ADR-020](adr/HLD-ADR-020-health-endpoints.md) | Health endpoints: liveness everywhere, started-only readiness on API pods |
 | [HLD-ADR-021](adr/HLD-ADR-021-checkout-latency-excludes-payment.md) | Checkout start latency (QA-03) excludes the payment call |
 | [HLD-ADR-022](adr/HLD-ADR-022-stripe-rate-limit.md) | Stripe rate limit sized to the launch admission rate |
-| [HLD-ADR-023](adr/HLD-ADR-023-cache-aside-read-caches.md) | Cache-aside read caches in every service (proposed) |
+| [HLD-ADR-023](adr/HLD-ADR-023-cache-aside-read-caches.md) | Cache-aside read caches in every service |
 | [HLD-ADR-024](adr/HLD-ADR-024-cursor-pagination.md) | Cursor (keyset) pagination for every list |
-| [HLD-ADR-025](adr/HLD-ADR-025-cache-stampede-protection.md) | Cache stampede protection: TTLs spread down by up to 10%, concurrent misses merged per pod (proposed) |
+| [HLD-ADR-025](adr/HLD-ADR-025-cache-stampede-protection.md) | Cache stampede protection: TTLs spread down by up to 10%, concurrent misses merged per pod |
 
 ## 11. Risks
 

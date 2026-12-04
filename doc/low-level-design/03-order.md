@@ -150,7 +150,7 @@ A cache only: Postgres stays the source of truth, and Redis down means a Postgre
 | Key | Content | TTL | Deleted by |
 |---|---|---|---|
 | `cart:{accountId}` | `GetCart`: the cart rows only (`carts.version`, `cart_lines`). Prices and availability are fetched live from catalog and inventory on every call (CHK-R18). | 60 s | `UpsertCartLine`, `RemoveCartLine`, the payment-succeeded consumer's cart cleanup, account deleted |
-| `order:{orderId}:customer` | `GetOrder`, customer view (masked). The key is the order's, not the caller's: a hit whose `account_id` is not the caller's is the same `NOT_FOUND` as an unknown order. | 60 s | Every writer of an order's columns, lines or history (below) |
+| `order:{orderId}:customer` | `GetOrder`, customer view (masked). The key is the order's, not the caller's: a hit whose `account_id` is not the caller's is the same `NOT_FOUND` as an unknown order. The load is caller-free (every order except `creating`, history masked for the order's own account), so a miss merged with another caller's gets the same view; the ownership check runs after the cache read ([HLD-ADR-025](../high-level-design/adr/HLD-ADR-025-cache-stampede-protection.md) S3). | 60 s | Every writer of an order's columns, lines or history (below) |
 | `order:{orderId}:staff` | `GetOrder`, staff view | 10 min | Same as `order:{orderId}:customer` |
 | `orders:{accountId}` | hash, field = `{size}:{page_token}` (empty token = first page): `ListMyOrders` page | 60 s from the hash's creation | Every status transition of the account's orders, including placement (`creating` → `pending_payment`) |
 | `checkout-settings` | `GetCheckoutSettings` (staff) | 10 min | `SetExpressFee` |
