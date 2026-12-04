@@ -30,13 +30,9 @@ public sealed class MissMerger
                     if (value is not null && store is not null) await store(value);
                     return value;
                 }
-                catch (OperationCanceledException)
-                {
-                    mine.TrySetCanceled();
-                    throw;
-                }
                 catch (Exception e)
                 {
+                    // A cancelled leader lands here too: the task faults with its OCE, which each waiter rethrows (and tells apart from its own cancellation below).
                     mine.TrySetException(e);
                     _ = mine.Task.Exception; // marks it observed when no waiter joined
                     throw;
@@ -55,7 +51,7 @@ public sealed class MissMerger
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                // The leader was cancelled: retry (maybe as the new leader). Remove that exact entry first so the retry does not spin on it
+                // The leader was cancelled (its OCE faulted the task): retry (maybe as the new leader). Remove that exact entry first so the retry does not spin on it
                 // before the leader's finally runs; the pair overload can never remove a newer entry.
                 _loads.TryRemove(new KeyValuePair<string, TaskCompletionSource<byte[]?>>(identity, running));
             }

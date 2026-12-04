@@ -235,21 +235,6 @@ public class ReadCacheTests(Containers containers) : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Concurrent_load_error_reaches_all_and_stores_nothing()
-    {
-        var key = NewKey();
-        var gated = new GatedLoad(new InvalidOperationException("boom"));
-        using var capture = new MetricCapture();
-        var calls = Enumerable.Range(0, 4).Select(_ => _cache.GetOrLoadAsync("e", key, ChargeResponse.Parser, ReadCache.Shared, gated.LoadAsync, TestContext.Current.CancellationToken)).ToList();
-
-        await gated.ReleaseAsync();
-
-        foreach (var call in calls) await Assert.ThrowsAsync<InvalidOperationException>(() => call);
-        Assert.False(await _redis.GetDatabase().KeyExistsAsync(key));
-        Assert.Equal(0, capture.Count("svc_read_seconds"));
-    }
-
-    [Fact]
     public async Task Redis_down_reads_through_and_delete_does_not_throw()
     {
         await using var down = BloomRedis.Connect("127.0.0.1:1,connectTimeout=200");

@@ -34,16 +34,17 @@ public static class BloomRedis
 
 /// <summary>
 /// Cache-aside reads over Redis. Redis being down never fails a caller: a failed GET is a miss that skips the SET,
-/// a failed SET is ignored, a failed delete is dropped (the entry expires on its TTL).
+/// a failed SET is ignored, a failed delete is dropped (the entry expires on its TTL). Concurrent misses of one identity are merged
+/// per pod into one load (HLD-ADR-025).
 /// </summary>
 public sealed class ReadCache(IConnectionMultiplexer redis, ReadMetrics metrics)
 {
-    private readonly MissMerger _merger = new(); // ReadCache is a singleton, so this is per pod
+    private readonly MissMerger _merger = new(); // ReadCache is a singleton, so this is per pod (spec Layer 2, HLD-ADR-025)
 
     public static readonly TimeSpan Shared = TimeSpan.FromMinutes(10);
     public static readonly TimeSpan PerUser = TimeSpan.FromSeconds(60);
 
-    /// <summary>Random 90-100% of <paramref name="ttl"/>, so entries filled together do not expire together (spec Layer 1, HLD-ADR-023). Downward only: the configured TTL stays the staleness bound.</summary>
+    /// <summary>Random 90-100% of <paramref name="ttl"/>, so entries filled together do not expire together (HLD-ADR-025 S1, HLD-ADR-023). Downward only: the configured TTL stays the staleness bound.</summary>
     public static TimeSpan Spread(TimeSpan ttl) => ttl * (0.9 + 0.1 * Random.Shared.NextDouble());
 
     /// <summary><c>RedisTimeoutException</c> (a connected but slow Redis) derives from <see cref="TimeoutException"/>, not <see cref="RedisException"/>.</summary>
@@ -52,9 +53,11 @@ public sealed class ReadCache(IConnectionMultiplexer redis, ReadMetrics metrics)
     /// <summary>Lower-hex SHA-256 of the request, the field of a per-request hash. Callers sort repeated fields first.</summary>
     public static string Field(IMessage request) => Convert.ToHexStringLower(SHA256.HashData(request.ToByteArray()));
 
+    /// <param name="ct">Bounds only this caller's wait as a waiter on another caller's load; it cancels neither the Redis GET nor the load.</param>
     public Task<T> GetOrLoadAsync<T>(string endpoint, string key, MessageParser<T> parser, TimeSpan ttl, Func<Task<T>> load, CancellationToken ct = default) where T : class, IMessage<T> =>
         GetOrLoadAsync(endpoint, key, parser, _ => ttl, load, ct);
 
+    /// <param name="ct">Bounds only this caller's wait as a waiter on another caller's load; it cancels neither the Redis GET nor the load.</param>
     /// <param name="ttl">Computed from the loaded value; a TTL of zero or less stores nothing. The store is fire-and-forget.</param>
     public Task<T> GetOrLoadAsync<T>(string endpoint, string key, MessageParser<T> parser, Func<T, TimeSpan> ttl, Func<Task<T>> load, CancellationToken ct = default) where T : class, IMessage<T> =>
         ReadThroughAsync(endpoint, key, db => db.StringGetAsync(key), parser, load, (db, value) =>
@@ -64,6 +67,7 @@ public sealed class ReadCache(IConnectionMultiplexer redis, ReadMetrics metrics)
         }, ct);
 
     /// <summary>One field of a hash that a single <see cref="Delete"/> drops; the hash TTL is set only when the hash is created.</summary>
+    /// <param name="ct">Bounds only this caller's wait as a waiter on another caller's load; it cancels neither the Redis GET nor the load.</param>
     public Task<T> GetOrLoadFieldAsync<T>(string endpoint, string hash, string field, MessageParser<T> parser, TimeSpan ttl, Func<Task<T>> load, CancellationToken ct = default) where T : class, IMessage<T> =>
         ReadThroughAsync(endpoint, $"{hash}\0{field}", db => db.HashGetAsync(hash, field), parser, load, (db, value) =>
         {
@@ -103,7 +107,7 @@ public sealed class ReadCache(IConnectionMultiplexer redis, ReadMetrics metrics)
         catch (Exception e) when (IsRedisFailure(e)) { getFailed = true; }
         catch (InvalidProtocolBufferException) { } // unreadable entry: a miss, the store below overwrites it
 
-        // The merger does not guard the store, so the Redis-failure catch stays inside it: Redis failing is a miss, never a failed request.
+        // The merger does not guard the store (spec Layer 2, HLD-ADR-025), so the Redis-failure catch stays inside it: Redis failing is a miss, never a failed request.
         Func<T, Task>? merged = getFailed ? null : loaded =>
         {
             try { store(db, loaded); }

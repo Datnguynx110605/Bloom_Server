@@ -10,7 +10,7 @@ public readonly record struct CacheRead<T>(T? Value, bool Failed) where T : clas
 
 /// <summary>
 /// Cache-aside store of 08-catalog §6.3 (plan R10). Redis being down never fails a caller: reads miss, writes are skipped,
-/// invalidation is dropped (D9) and the entries expire after the 10 minute TTL.
+/// invalidation is dropped (D9) and the entries expire by the 10 minute TTL, an upper bound (spread down to 90%, HLD-ADR-025).
 /// </summary>
 public sealed class CatalogCache(IConnectionMultiplexer redis, ReadCache reads)
 {

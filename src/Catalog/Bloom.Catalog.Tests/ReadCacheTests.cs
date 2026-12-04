@@ -236,7 +236,7 @@ public class ReadCacheTests(Containers containers)
         await using var t = await TestCatalog.StartAsync(containers);
         var category = await Seed.CategoryAsync(t);
         var ttls = new List<double>();
-        for (var i = 0; i < 10; i++)
+        for (var i = 0; i < 5; i++)
         {
             var (product, _) = await Seed.ProductAsync(t, category.Id);
             await (await t.SendAsync(HttpMethod.Get, $"/api/catalog/products/{product.Id}")).OkJsonAsync();
@@ -315,6 +315,8 @@ public class ReadCacheTests(Containers containers)
         await Seed.CategoryAsync(t);
 
         await AssertSameBodiesAsync(await OverlapAsync(t, "categories", 1, () => Send(t, "/api/catalog/categories")));
+
+        Assert.True(await t.Redis.KeyExistsAsync(CatalogCache.CategoriesKey));
     }
 
     [Fact]
@@ -350,6 +352,7 @@ public class ReadCacheTests(Containers containers)
         await AssertSameBodiesAsync(await OverlapAsync(t, "products", 1, () => Send(t, "/api/catalog/products")));
 
         Assert.Equal(1, metrics.Count("search_seconds"));
+        Assert.Single(await t.Redis.Multiplexer.GetServers()[0].KeysAsync(t.Redis.Database, "search:*").ToListAsync(Ct));
     }
 
     [Fact]

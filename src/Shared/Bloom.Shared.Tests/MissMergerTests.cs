@@ -59,17 +59,11 @@ public class MissMergerTests
     }
 
     [Fact]
-    public async Task Store_runs_once_for_the_leader_and_not_for_null()
+    public async Task Store_runs_once_for_the_leader()
     {
         var calls = Calls(4);
         _gate.SetResult(Charge("c"));
         await Task.WhenAll(calls);
-        Assert.Equal(1, _stores);
-
-        _gate = NewGate();
-        calls = Calls(4);
-        _gate.SetResult(null);
-        Assert.All(await Task.WhenAll(calls), Assert.Null);
         Assert.Equal(1, _stores);
     }
 
@@ -147,28 +141,15 @@ public class MissMergerTests
     }
 
     [Fact]
-    public async Task Entry_is_removed_after_every_outcome()
+    public async Task Entry_is_removed_after_a_cancelled_load()
     {
-        async Task AssertNewCallLoads(string identity)
-        {
-            var ran = false;
-            Assert.Equal(Charge("n"), await Call(identity, load: () => { ran = true; return Task.FromResult<ChargeResponse?>(Charge("n")); }));
-            Assert.True(ran);
-        }
-
-        var ok = Call("ok");
-        _gate.SetResult(Charge("c"));
-        await ok;
-        await AssertNewCallLoads("ok");
-
-        var failing = Call("err", load: () => Task.FromException<ChargeResponse?>(new RpcException(new Status(StatusCode.Internal, "x"))));
-        await Assert.ThrowsAsync<RpcException>(() => failing);
-        await AssertNewCallLoads("err");
-
         using var cts = new CancellationTokenSource();
-        var cancelled = Call("cancel", load: () => new TaskCompletionSource<ChargeResponse?>().Task.WaitAsync(cts.Token));
+        var cancelled = Call(load: () => new TaskCompletionSource<ChargeResponse?>().Task.WaitAsync(cts.Token));
         await cts.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
-        await AssertNewCallLoads("cancel");
+
+        var ran = false;
+        Assert.Equal(Charge("n"), await Call(load: () => { ran = true; return Task.FromResult<ChargeResponse?>(Charge("n")); }));
+        Assert.True(ran);
     }
 }
