@@ -10,7 +10,7 @@ public readonly record struct CacheRead<T>(T? Value, bool Failed) where T : clas
 
 /// <summary>
 /// Cache-aside store of 08-catalog §6.3 (plan R10). Redis being down never fails a caller: reads miss, writes are skipped,
-/// invalidation is dropped (D9) and the entries expire after the 10 minute TTL.
+/// invalidation is dropped (D9) and the entries expire by the 10 minute TTL, an upper bound (spread down to 90%, HLD-ADR-025).
 /// </summary>
 public sealed class CatalogCache(IConnectionMultiplexer redis, ReadCache reads)
 {
@@ -46,9 +46,20 @@ public sealed class CatalogCache(IConnectionMultiplexer redis, ReadCache reads)
 
     public async Task SetAsync(string key, IMessage value)
     {
-        try { await redis.GetDatabase().StringSetAsync(key, value.ToByteArray(), Ttl); }
+        try { await redis.GetDatabase().StringSetAsync(key, value.ToByteArray(), ReadCache.Spread(Ttl)); }
         catch (Exception e) when (ReadCache.IsRedisFailure(e)) { }
     }
+
+    private readonly MissMerger _misses = new();
+
+    /// <summary>
+    /// One <paramref name="load"/> per pod for concurrent misses of <paramref name="identity"/> (spec Layer 2, HLD-ADR-025); the leader then runs
+    /// <see cref="SetAsync"/> under <paramref name="storeKey"/>, none when it is null (a failed Redis read must not be followed by a SET, plan R10).
+    /// A null result is returned to every caller and never stored, so NOT_FOUND stays uncached (08-catalog §6.3).
+    /// </summary>
+    public Task<T?> LoadOnceAsync<T>(string identity, MessageParser<T> parser, Func<Task<T?>> load, string? storeKey, CancellationToken ct)
+        where T : class, IMessage<T> =>
+        _misses.LoadAsync(identity, parser, load, storeKey is null ? null : value => SetAsync(storeKey, value), ct);
 
     /// <summary>Null when Redis fails: the caller reads Postgres and neither GETs nor SETs a search key (plan R10).</summary>
     public async Task<long?> CatalogVersionAsync()

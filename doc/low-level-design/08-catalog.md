@@ -222,7 +222,7 @@ Warranty plans have no public page: a public `GetProduct` (id or slug) of a plan
 
 ### 6.3 Cache (cache-aside, delete on write)
 
-Shared helper and rules: [00-reliability §7.8](00-reliability.md#78-read-cache-hld-adr-023), [HLD-ADR-023](../high-level-design/adr/HLD-ADR-023-cache-aside-read-caches.md). Keys of §4.2 plus:
+Shared helper and rules: [00-reliability §7.8](00-reliability.md#78-read-cache-hld-adr-023), [HLD-ADR-023](../high-level-design/adr/HLD-ADR-023-cache-aside-read-caches.md), [HLD-ADR-025](../high-level-design/adr/HLD-ADR-025-cache-stampede-protection.md). Keys of §4.2 plus (every TTL, here and in §4.2, is an upper bound: the TTL set is spread down by up to 10%, 90 to 100% of it):
 
 | Key | Content | TTL |
 |---|---|---|
@@ -238,7 +238,8 @@ Shared helper and rules: [00-reliability §7.8](00-reliability.md#78-read-cache-
 - **Writers that mark a product:** every product, SKU, option, image (including `CreateImageUpload`, whose pending image shows in the staff view) and plan-eligibility write; review create, edit, delete, hide and unhide (a hidden or text-only edit changes no rating but changes the review lists); rating changes; the launch-stage consumer; the account-deleted consumer (the products of the reviews it anonymises).
 - **Without a transaction:** `LockSkuForStock` (the staff view shows `serialized_locked`) and the image cleanup job delete right after their statement.
 - **Fire-and-forget:** the `DEL`s and the `INCR` are not awaited and not logged on failure; the TTL clears what a lost delete leaves.
-- Redis unavailable → read from Postgres directly (degraded latency, correct data).
+- **Merged misses (HLD-ADR-025):** `ListCategories` (`categories`), `GetProduct` (`product:{id}`) and `SearchProducts` (`search:{version}:{hash}`) merge concurrent misses of one key in one pod into one Postgres load (`CatalogCache.LoadOnceAsync`); the leader awaits its `SET`, and `NOT_FOUND` is still never cached. When the `catalog:version` read failed there is no key, and `SearchProducts` merges on `search:{hash of the canonical request}` and stores nothing. Waiters are recorded `cache="miss"` in `catalog_read_seconds` and do not feed `catalog_search` (it times the leader's query). The other reads of this table merge through `ReadCache` ([00-reliability §7.8](00-reliability.md#78-read-cache-hld-adr-023)).
+- Redis unavailable → read from Postgres directly (degraded latency, correct data); concurrent misses still merge.
 - `GetPricing`, `GetSku`, `LockSkuForStock` never use the cache (CR-02).
 - Staff edit views are cached too (HLD-ADR-023 D4), so a lost delete can show a staff member an old view for up to 10 min.
 

@@ -7,6 +7,7 @@
 | **Status** | Accepted |
 | **Date** | 2026-12-01 |
 | **Deciders** | Project owner |
+| **Amended by** | [HLD-ADR-025](HLD-ADR-025-cache-stampede-protection.md) |
 | **Related** | QA-02, HLD-ADR-002, HLD-ADR-004, HLD-ADR-012, HLD-ADR-014, [high-level-design.md §9.5](../high-level-design.md#95-deployment-topology), [00-reliability §7.8](../../low-level-design/00-reliability.md#78-read-cache-hld-adr-023) |
 
 ## Context

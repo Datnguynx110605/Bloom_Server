@@ -96,15 +96,18 @@ public static class Views
     /// <summary>The one <c>NOT_FOUND</c> of an order that is unknown, hidden or another customer's: the same error for every reason.</summary>
     public static RpcException OrderNotFound() => OrderErrors.NotFound("The order");
 
-    /// <summary>What a customer may see of orders: their own, never <c>creating</c> (03-order §6.1). The one place that rule lives; anything outside it is <c>NOT_FOUND</c>.</summary>
-    public static IQueryable<OrderRow> OwnOrders(OrderDbContext db, Guid accountId) =>
-        db.Orders.AsNoTracking().Where(o => o.AccountId == accountId && o.Status != OrderStatuses.Creating);
+    /// <summary>What customers may see of orders: never <c>creating</c> (03-order §6.1), whoever's they are. The one place that rule lives; <see cref="OwnOrders"/> narrows it to one account.</summary>
+    public static IQueryable<OrderRow> CustomerOrders(OrderDbContext db) => db.Orders.AsNoTracking().Where(o => o.Status != OrderStatuses.Creating);
+
+    /// <summary>What one customer may see of orders: their own, never <c>creating</c> (03-order §6.1); anything outside it is <c>NOT_FOUND</c>.</summary>
+    public static IQueryable<OrderRow> OwnOrders(OrderDbContext db, Guid accountId) => CustomerOrders(db).Where(o => o.AccountId == accountId);
 
     /// <summary>
-    /// The order with its lines and history. <c>NOT_FOUND</c> when <paramref name="scope"/> does not hold it, the same error for every reason. For a customer (<paramref name="customerId"/>, D22) the
-    /// history drops <c>actor_id</c> unless it is theirs and drops <c>reason</c> on staff rows; Support and Admin pass no customer and see everything.
+    /// The order with its lines and history. <c>NOT_FOUND</c> when <paramref name="scope"/> does not hold it, the same error for every reason. In the customer view (D22) the history drops
+    /// <c>actor_id</c> unless it is the order's own account and drops <c>reason</c> on staff rows; the load does not depend on the caller (HLD-ADR-025 S3), so the caller is checked after it.
+    /// Support and Admin ask for no customer view and see everything.
     /// </summary>
-    public static async Task<Api.Order> OrderAsync(OrderDbContext db, IQueryable<OrderRow> scope, Guid id, CancellationToken ct, Guid? customerId = null)
+    public static async Task<Api.Order> OrderAsync(OrderDbContext db, IQueryable<OrderRow> scope, Guid id, CancellationToken ct, bool customerView = false)
     {
         var o = await scope.Where(x => x.Id == id).Select(x => new OrderDetailRow(
             x.Id, x.Number, x.AccountId, x.Kind, x.LaunchId, x.Status, x.CancelReason, x.ShipTo, x.ShippingOption, x.Currency, x.SubtotalCents, x.DiscountCents,
@@ -139,8 +142,8 @@ public static class Views
         view.History.AddRange(history.Select(h => new Api.StatusChange
         {
             FromStatus = h.FromStatus ?? "", ToStatus = h.ToStatus, ActorType = h.ActorType,
-            ActorId = customerId is not null && h.ActorId != customerId ? "" : h.ActorId?.ToString("D") ?? "",
-            Reason = customerId is not null && h.ActorType == ActorTypes.Staff ? "" : h.Reason ?? "", At = Timestamp.FromDateTimeOffset(h.At),
+            ActorId = customerView && h.ActorId != o.AccountId ? "" : h.ActorId?.ToString("D") ?? "",
+            Reason = customerView && h.ActorType == ActorTypes.Staff ? "" : h.Reason ?? "", At = Timestamp.FromDateTimeOffset(h.At),
         }));
         return view;
     }

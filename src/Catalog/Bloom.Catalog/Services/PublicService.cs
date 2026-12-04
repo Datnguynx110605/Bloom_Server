@@ -31,12 +31,12 @@ public sealed class PublicService(CatalogDbContext db, CatalogCache cache, ReadC
         var started = Stopwatch.GetTimestamp();
         var (tree, failed) = await cache.GetAsync(CatalogCache.CategoriesKey, ListCategoriesResponse.Parser);
         var hit = tree is not null;
-        if (tree is null)
+        tree ??= await cache.LoadOnceAsync(CatalogCache.CategoriesKey, ListCategoriesResponse.Parser, async () =>
         {
             var rows = await db.Categories.AsNoTracking()
                 .Select(c => new CategoryItem(c.Id, c.ParentId, c.Name, c.Slug, c.SortOrder, c.Version)).ToListAsync(context.CancellationToken);
             var byParent = rows.Where(c => c.ParentId is not null).ToLookup(c => c.ParentId!.Value);
-            tree = new ListCategoriesResponse
+            return new ListCategoriesResponse
             {
                 Categories =
                 {
@@ -48,10 +48,9 @@ public sealed class PublicService(CatalogDbContext db, CatalogCache cache, ReadC
                     }),
                 },
             };
-            if (!failed) await cache.SetAsync(CatalogCache.CategoriesKey, tree);
-        }
+        }, failed ? null : CatalogCache.CategoriesKey, context.CancellationToken);
         metrics.Read("list_categories", hit, Stopwatch.GetElapsedTime(started).TotalSeconds);
-        return tree;
+        return tree!;
     }
 
     public override async Task<ProductView> GetProduct(GetProductRequest request, ServerCallContext context)
@@ -69,8 +68,7 @@ public sealed class PublicService(CatalogDbContext db, CatalogCache cache, ReadC
             var key = CatalogCache.ProductKey(productId);
             var (cached, failed) = await cache.GetAsync(key, ProductView.Parser);
             hit = cached is not null;
-            view = cached ?? await views.LoadPublicAsync(productId, ct);
-            if (view is not null && !hit && !failed) await cache.SetAsync(key, view);
+            view = cached ?? await cache.LoadOnceAsync(key, ProductView.Parser, () => views.LoadPublicAsync(productId, ct), failed ? null : key, ct);
         }
         metrics.Read("get_product", hit, Stopwatch.GetElapsedTime(started).TotalSeconds);
         return view ?? throw CatalogErrors.NotFoundError("Product");
@@ -145,15 +143,16 @@ public sealed class PublicService(CatalogDbContext db, CatalogCache cache, ReadC
         var key = version is { } v ? CatalogCache.SearchKey(v, canonical) : null;
         var (result, failed) = key is null ? new CacheRead<SearchProductsResponse>(null, true) : await cache.GetAsync(key, SearchProductsResponse.Parser);
         var hit = result is not null;
-        if (result is null)
+        // Redis down: no key, so equal requests merge on the request hash instead.
+        result ??= await cache.LoadOnceAsync(key ?? $"search:{ReadCache.Field(canonical)}", SearchProductsResponse.Parser, async () =>
         {
             var queryStarted = Stopwatch.GetTimestamp();
-            result = await QueryAsync(canonical, categoryId, optionIds, after, ct);
-            metrics.Search(Stopwatch.GetElapsedTime(queryStarted).TotalSeconds);
-            if (!failed) await cache.SetAsync(key!, result);
-        }
+            var loaded = await QueryAsync(canonical, categoryId, optionIds, after, ct);
+            metrics.Search(Stopwatch.GetElapsedTime(queryStarted).TotalSeconds); // times the query, which only the leader runs
+            return loaded;
+        }, failed ? null : key, ct);
         metrics.Read("search_products", hit, Stopwatch.GetElapsedTime(started).TotalSeconds);
-        return result;
+        return result!;
     }
 
     /// <summary>

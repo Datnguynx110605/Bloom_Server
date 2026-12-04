@@ -47,13 +47,42 @@ public class ReadCacheTests(Containers containers) : IAsyncLifetime
         var loads = 0;
         Task<ChargeResponse> Load() { loads++; return Task.FromResult(Charge("c1")); }
 
-        var first = await _cache.GetOrLoadAsync("e", key, ChargeResponse.Parser, ReadCache.PerUser, Load);
+        var first = await _cache.GetOrLoadAsync("e", key, ChargeResponse.Parser, ReadCache.PerUser, Load, TestContext.Current.CancellationToken);
         var ttl = await _redis.GetDatabase().KeyTimeToLiveAsync(key);
-        var second = await _cache.GetOrLoadAsync("e", key, ChargeResponse.Parser, ReadCache.PerUser, Load);
+        var second = await _cache.GetOrLoadAsync("e", key, ChargeResponse.Parser, ReadCache.PerUser, Load, TestContext.Current.CancellationToken);
 
         Assert.Equal(1, loads);
         Assert.Equal(first, second);
         Assert.True(ttl > TimeSpan.Zero && ttl <= TimeSpan.FromSeconds(60));
+    }
+
+    [Fact]
+    public void Spread_stays_within_ninety_to_hundred_percent_and_varies()
+    {
+        var samples = Enumerable.Range(0, 1000).Select(_ => ReadCache.Spread(ReadCache.Shared)).ToList();
+        Assert.All(samples, s => Assert.InRange(s, ReadCache.Shared * 0.9, ReadCache.Shared));
+        Assert.True(samples.Distinct().Count() > 1);
+    }
+
+    [Fact]
+    public async Task String_and_hash_ttls_are_spread_below_the_configured_ttl()
+    {
+        var db = _redis.GetDatabase();
+        var strings = Enumerable.Range(0, 20).Select(_ => NewKey()).ToList();
+        var hashes = Enumerable.Range(0, 20).Select(_ => NewKey()).ToList();
+        foreach (var k in strings) await _cache.GetOrLoadAsync("e", k, ChargeResponse.Parser, ReadCache.Shared, () => Task.FromResult(Charge("c")), TestContext.Current.CancellationToken);
+        foreach (var h in hashes) await _cache.GetOrLoadFieldAsync("e", h, "f", ChargeResponse.Parser, ReadCache.Shared, () => Task.FromResult(Charge("c")), TestContext.Current.CancellationToken);
+
+        // The stores are fire-and-forget: wait for the last hash TTL before reading.
+        await Poll.UntilAsync(async () => await db.KeyTimeToLiveAsync(hashes[^1]) is not null, 5, () => "the last hash TTL set");
+        var stringTtls = new List<double>();
+        foreach (var k in strings.Concat(hashes))
+        {
+            var ttl = (await db.KeyTimeToLiveAsync(k))!.Value;
+            Assert.InRange(ttl, ReadCache.Shared * 0.9 - TimeSpan.FromSeconds(2), ReadCache.Shared);
+            if (strings.Contains(k)) stringTtls.Add(Math.Round(ttl.TotalSeconds));
+        }
+        Assert.True(stringTtls.Distinct().Count() > 1);
     }
 
     [Fact]
@@ -66,7 +95,7 @@ public class ReadCacheTests(Containers containers) : IAsyncLifetime
         Task<ChargeResponse> Load() { loads++; return Task.FromResult(Charge("c")); }
         using var capture = new MetricCapture();
 
-        var value = await _cache.GetOrLoadAsync("e", key, ChargeResponse.Parser, ReadCache.Shared, Load);
+        var value = await _cache.GetOrLoadAsync("e", key, ChargeResponse.Parser, ReadCache.Shared, Load, TestContext.Current.CancellationToken);
 
         Assert.Equal(Charge("c"), value);
         Assert.Equal(1, loads);
@@ -79,10 +108,11 @@ public class ReadCacheTests(Containers containers) : IAsyncLifetime
     {
         var hash = NewKey();
         var loads = 0;
-        Task<ChargeResponse> Load() { loads++; return Task.FromResult(Charge("c")); }
+        // Fields a and b are separate identities, so their loads run concurrently: the count must be atomic.
+        Task<ChargeResponse> Load() { Interlocked.Increment(ref loads); return Task.FromResult(Charge("c")); }
         Task Fill() => Task.WhenAll(
-            _cache.GetOrLoadFieldAsync("e", hash, "a", ChargeResponse.Parser, ReadCache.Shared, Load),
-            _cache.GetOrLoadFieldAsync("e", hash, "b", ChargeResponse.Parser, ReadCache.Shared, Load));
+            _cache.GetOrLoadFieldAsync("e", hash, "a", ChargeResponse.Parser, ReadCache.Shared, Load, TestContext.Current.CancellationToken),
+            _cache.GetOrLoadFieldAsync("e", hash, "b", ChargeResponse.Parser, ReadCache.Shared, Load, TestContext.Current.CancellationToken));
 
         await Fill();
         await Fill();
@@ -99,9 +129,9 @@ public class ReadCacheTests(Containers containers) : IAsyncLifetime
     {
         var hash = NewKey();
         var db = _redis.GetDatabase();
-        await _cache.GetOrLoadFieldAsync("e", hash, "a", ChargeResponse.Parser, ReadCache.PerUser, () => Task.FromResult(Charge("a")));
+        await _cache.GetOrLoadFieldAsync("e", hash, "a", ChargeResponse.Parser, ReadCache.PerUser, () => Task.FromResult(Charge("a")), TestContext.Current.CancellationToken);
         await db.KeyExpireAsync(hash, TimeSpan.FromSeconds(5));
-        await _cache.GetOrLoadFieldAsync("e", hash, "b", ChargeResponse.Parser, ReadCache.PerUser, () => Task.FromResult(Charge("b")));
+        await _cache.GetOrLoadFieldAsync("e", hash, "b", ChargeResponse.Parser, ReadCache.PerUser, () => Task.FromResult(Charge("b")), TestContext.Current.CancellationToken);
 
         Assert.True((await db.KeyTimeToLiveAsync(hash))!.Value <= TimeSpan.FromSeconds(5));
     }
@@ -110,7 +140,7 @@ public class ReadCacheTests(Containers containers) : IAsyncLifetime
     public async Task Ttl_func_zero_or_negative_stores_nothing()
     {
         var key = NewKey();
-        var value = await _cache.GetOrLoadAsync("e", key, ChargeResponse.Parser, _ => TimeSpan.Zero, () => Task.FromResult(Charge("c")));
+        var value = await _cache.GetOrLoadAsync("e", key, ChargeResponse.Parser, _ => TimeSpan.Zero, () => Task.FromResult(Charge("c")), TestContext.Current.CancellationToken);
 
         Assert.Equal(Charge("c"), value);
         Assert.False(await _redis.GetDatabase().KeyExistsAsync(key));
@@ -122,10 +152,87 @@ public class ReadCacheTests(Containers containers) : IAsyncLifetime
         var key = NewKey();
         using var capture = new MetricCapture();
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            _cache.GetOrLoadAsync<ChargeResponse>("e", key, ChargeResponse.Parser, ReadCache.Shared, () => throw new InvalidOperationException("boom")));
+            _cache.GetOrLoadAsync<ChargeResponse>("e", key, ChargeResponse.Parser, ReadCache.Shared, () => throw new InvalidOperationException("boom"), TestContext.Current.CancellationToken));
 
         Assert.False(await _redis.GetDatabase().KeyExistsAsync(key));
         Assert.Equal(0, capture.Count("svc_read_seconds"));
+    }
+
+    /// <summary>A loader that counts its runs and blocks on a gate; <see cref="ReleaseAsync"/> waits for the first run, then 500 ms so every caller has passed its GET.</summary>
+    private sealed class GatedLoad(Exception? fail = null)
+    {
+        private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _loads;
+
+        public int Loads => _loads;
+
+        public async Task<ChargeResponse> LoadAsync()
+        {
+            Interlocked.Increment(ref _loads);
+            _started.TrySetResult();
+            await _gate.Task;
+            return fail is null ? Charge("c") : throw fail;
+        }
+
+        public async Task ReleaseAsync()
+        {
+            await _started.Task;
+            await Task.Delay(500);
+            _gate.SetResult();
+        }
+    }
+
+    [Fact]
+    public async Task Concurrent_misses_run_one_load()
+    {
+        var key = NewKey();
+        var gated = new GatedLoad();
+        using var capture = new MetricCapture();
+        var calls = Enumerable.Range(0, 8).Select(_ => _cache.GetOrLoadAsync("e", key, ChargeResponse.Parser, ReadCache.Shared, gated.LoadAsync, TestContext.Current.CancellationToken)).ToList();
+
+        await gated.ReleaseAsync();
+        var results = await Task.WhenAll(calls);
+
+        Assert.Equal(1, gated.Loads);
+        Assert.All(results, r => Assert.Equal(Charge("c"), r));
+        Assert.Equal(8, results.Distinct(ReferenceEqualityComparer.Instance).Count());
+        await Poll.UntilAsync(async () => await _redis.GetDatabase().KeyExistsAsync(key), 5, () => "the key stored");
+        Assert.Equal(8, capture.Count("svc_read_seconds", ("cache", "miss")));
+    }
+
+    [Fact]
+    public async Task Redis_down_concurrent_misses_run_one_load()
+    {
+        await using var down = BloomRedis.Connect("127.0.0.1:1,connectTimeout=200");
+        var cache = new ReadCache(down, _metrics);
+        var gated = new GatedLoad();
+        var calls = Enumerable.Range(0, 8).Select(_ => cache.GetOrLoadAsync("e", "k", ChargeResponse.Parser, ReadCache.Shared, gated.LoadAsync, TestContext.Current.CancellationToken)).ToList();
+
+        await gated.ReleaseAsync();
+        await Task.WhenAll(calls);
+        Assert.Equal(1, gated.Loads);
+
+        await cache.GetOrLoadAsync("e", "k", ChargeResponse.Parser, ReadCache.Shared, gated.LoadAsync, TestContext.Current.CancellationToken); // nothing stored, nothing left in flight
+        Assert.Equal(2, gated.Loads);
+    }
+
+    [Fact]
+    public async Task Different_fields_and_keys_load_separately()
+    {
+        var h = NewKey();
+        var gated = new GatedLoad();
+        var calls = new[]
+        {
+            _cache.GetOrLoadFieldAsync("e", h, "a", ChargeResponse.Parser, ReadCache.Shared, gated.LoadAsync, TestContext.Current.CancellationToken),
+            _cache.GetOrLoadFieldAsync("e", h, "b", ChargeResponse.Parser, ReadCache.Shared, gated.LoadAsync, TestContext.Current.CancellationToken),
+            _cache.GetOrLoadAsync("e", h, ChargeResponse.Parser, ReadCache.Shared, gated.LoadAsync, TestContext.Current.CancellationToken),
+        };
+
+        await gated.ReleaseAsync();
+        await Task.WhenAll(calls);
+
+        Assert.Equal(3, gated.Loads);
     }
 
     [Fact]
@@ -136,8 +243,8 @@ public class ReadCacheTests(Containers containers) : IAsyncLifetime
         var loads = 0;
         Task<ChargeResponse> Load() { loads++; return Task.FromResult(Charge("c")); }
 
-        Assert.Equal(Charge("c"), await cache.GetOrLoadAsync("e", "k", ChargeResponse.Parser, ReadCache.Shared, Load));
-        Assert.Equal(Charge("c"), await cache.GetOrLoadAsync("e", "k", ChargeResponse.Parser, ReadCache.Shared, Load));
+        Assert.Equal(Charge("c"), await cache.GetOrLoadAsync("e", "k", ChargeResponse.Parser, ReadCache.Shared, Load, TestContext.Current.CancellationToken));
+        Assert.Equal(Charge("c"), await cache.GetOrLoadAsync("e", "k", ChargeResponse.Parser, ReadCache.Shared, Load, TestContext.Current.CancellationToken));
         Assert.Equal(2, loads);
 
         var watch = Stopwatch.StartNew();
@@ -151,8 +258,8 @@ public class ReadCacheTests(Containers containers) : IAsyncLifetime
         using var capture = new MetricCapture();
         var key = NewKey();
         Task<ChargeResponse> Load() => Task.FromResult(Charge("c"));
-        await _cache.GetOrLoadAsync("e", key, ChargeResponse.Parser, ReadCache.Shared, Load);
-        await _cache.GetOrLoadAsync("e", key, ChargeResponse.Parser, ReadCache.Shared, Load);
+        await _cache.GetOrLoadAsync("e", key, ChargeResponse.Parser, ReadCache.Shared, Load, TestContext.Current.CancellationToken);
+        await _cache.GetOrLoadAsync("e", key, ChargeResponse.Parser, ReadCache.Shared, Load, TestContext.Current.CancellationToken);
 
         Assert.Equal(1, capture.Count("svc_read_seconds", ("endpoint", "e"), ("cache", "miss")));
         Assert.Equal(1, capture.Count("svc_read_seconds", ("endpoint", "e"), ("cache", "hit")));

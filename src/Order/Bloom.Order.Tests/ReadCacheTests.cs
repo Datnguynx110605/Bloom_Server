@@ -161,6 +161,32 @@ public class ReadCacheTests(Containers containers)
         Assert.Equal((unknown.StatusCode, unknown.Status.Detail, Rpc.Info(unknown).Reason), (foreign.StatusCode, foreign.Status.Detail, Rpc.Info(foreign).Reason));
     }
 
+    /// <summary>HLD-ADR-025 S3: the merged load depends only on the key (the order's), so a non-owner leading a load must not hand the owner its NOT_FOUND.</summary>
+    [Fact]
+    public async Task Concurrent_get_order_of_non_owner_and_owner_each_get_their_answer()
+    {
+        await using var t = await TestOrder.StartAsync(containers);
+        var (account, orderId) = await PlacedAsync(t);
+        AsyncUnaryCall<ApiOrder> foreign, owner;
+        await using (var locker = t.NewDb())
+        {
+            await using var tx = await locker.Database.BeginTransactionAsync(Ct);
+            try
+            {
+                await locker.Database.ExecuteSqlAsync($"LOCK TABLE orders IN ACCESS EXCLUSIVE MODE", Ct);
+                foreign = CustomerOrder(t, Guid.NewGuid(), orderId); // leads the merged load and waits on the lock
+                await using var probe = t.NewDb();
+                await Poll.UntilAsync(async () => await probe.Database.SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'").SingleAsync(Ct) >= 1, 10, "the non-owner's load waiting on orders");
+                owner = CustomerOrder(t, account, orderId); // joins as a waiter
+                await Task.Delay(500, Ct);
+            }
+            finally { await tx.CommitAsync(CancellationToken.None); } // always release, so a failed assertion cannot hang the module
+        }
+
+        Assert.Equal(orderId.ToString("D"), (await owner).Id);
+        await Rpc.FailsAsync(foreign, "NOT_FOUND");
+    }
+
     [Fact]
     public async Task Creating_order_is_not_cached_for_customer()
     {
