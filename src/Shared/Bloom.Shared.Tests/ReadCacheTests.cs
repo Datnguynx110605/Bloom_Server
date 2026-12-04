@@ -108,7 +108,8 @@ public class ReadCacheTests(Containers containers) : IAsyncLifetime
     {
         var hash = NewKey();
         var loads = 0;
-        Task<ChargeResponse> Load() { loads++; return Task.FromResult(Charge("c")); }
+        // Fields a and b are separate identities, so their loads run concurrently: the count must be atomic.
+        Task<ChargeResponse> Load() { Interlocked.Increment(ref loads); return Task.FromResult(Charge("c")); }
         Task Fill() => Task.WhenAll(
             _cache.GetOrLoadFieldAsync("e", hash, "a", ChargeResponse.Parser, ReadCache.Shared, Load, TestContext.Current.CancellationToken),
             _cache.GetOrLoadFieldAsync("e", hash, "b", ChargeResponse.Parser, ReadCache.Shared, Load, TestContext.Current.CancellationToken));
