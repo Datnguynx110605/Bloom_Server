@@ -7,7 +7,7 @@
 | **Status** | Approved (2026-11-14) |
 | **Last updated** | 2026-12-01 |
 | **Product design** | [doc/product-design](../product-design/00-overview.md) |
-| **Decision records** | [adr/](adr/README.md) (HLD-ADR-001 … 024) |
+| **Decision records** | [adr/](adr/README.md) (HLD-ADR-001 … 025) |
 
 ## Summary
 
