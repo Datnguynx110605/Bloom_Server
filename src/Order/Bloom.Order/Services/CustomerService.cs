@@ -28,8 +28,8 @@ public sealed class CustomerService(OrderDbContext db, Cancellations cancellatio
         var id = Inputs.Id(request.OrderId, "order_id");
         var ct = context.CancellationToken;
         var order = await reads.GetOrLoadAsync("get_order", CacheKeys.CustomerOrder(id), Api.Order.Parser, ReadCache.PerUser,
-            () => Views.OrderAsync(db, Views.OwnOrders(db, caller.UserId), id, ct, caller.UserId));
-        // The key is the order's, not the caller's: a hit is checked against the caller, and anything else is the same NOT_FOUND as a miss.
+            () => Views.OrderAsync(db, Views.CustomerOrders(db), id, ct, customerView: true));
+        // The key and the load are the order's, not the caller's (HLD-ADR-025 S3): the caller is checked here, and anyone else gets the same NOT_FOUND as for an unknown order.
         return order.AccountId == caller.UserId.ToString("D") ? order : throw Views.OrderNotFound();
     }
 
@@ -38,6 +38,6 @@ public sealed class CustomerService(OrderDbContext db, Cancellations cancellatio
         var caller = Caller.From(context).RequireCustomer();
         var id = Inputs.Id(request.OrderId, "order_id");
         await cancellations.CancelAsync(id, request.Version, caller, null, context.CancellationToken);
-        return await Views.OrderAsync(db, Views.OwnOrders(db, caller.UserId), id, context.CancellationToken, caller.UserId);
+        return await Views.OrderAsync(db, Views.OwnOrders(db, caller.UserId), id, context.CancellationToken, customerView: true);
     }
 }
