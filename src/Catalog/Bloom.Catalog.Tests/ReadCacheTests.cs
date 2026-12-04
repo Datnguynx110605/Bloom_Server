@@ -360,11 +360,11 @@ public class ReadCacheTests(Containers containers)
     {
         await using var t = await TestCatalog.StartAsync(containers, o => o.Config["Catalog:Redis"] = "127.0.0.1:1,abortConnect=false,connectTimeout=200");
         await Seed.ProductAsync(t, (await Seed.CategoryAsync(t)).Id);
-        using var metrics = new MetricCapture(t.Services);
 
+        // The merge proof is the waiting count: 8 identical + 1 other → 2 queries, not 9. search_seconds is not pinned: with Redis down each
+        // request first spends the Redis timeout on its version GET, and one that gets past it after the load ended runs (and times) its own query.
         var responses = await OverlapAsync(t, "products", 2, () => [.. Send(t, "/api/catalog/products"), .. Send(t, "/api/catalog/products?pageSize=5", 1)]);
 
         Assert.All(responses, r => Assert.Equal(System.Net.HttpStatusCode.OK, r.StatusCode));
-        Assert.Equal(2, metrics.Count("search_seconds"));
     }
 }
