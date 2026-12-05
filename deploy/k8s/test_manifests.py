@@ -239,6 +239,30 @@ def assert_redis_isolated(docs, profile):
         assert reached, f"{name}: no NetworkPolicy lets service {svc} reach 6379"
 
 
+def assert_rabbitmq_peer_discovery_enabled(docs, profile):
+    """The image ships rabbitmq_peer_discovery_k8s disabled: a config that selects it needs it in the mounted enabled_plugins."""
+    (sts,) = [d for d in by_kind(docs, "StatefulSet") if meta_name(d) == "rabbitmq"]
+    maps = {meta_name(c): c.get("data", {}) for c in by_kind(docs, "ConfigMap")}
+    vols = {v["name"]: v["configMap"]["name"] for v in pod_spec(sts).get("volumes", []) if "configMap" in v}
+    files = {m["mountPath"]: maps.get(vols[m["name"]], {}).get(m["subPath"], "")
+             for c in containers(sts) for m in c.get("volumeMounts", []) if m["name"] in vols and m.get("subPath")}
+    conf = " ".join(t for path, t in files.items() if path.startswith("/etc/rabbitmq/conf.d/"))
+    if re.search(r"peer_discovery_backend\s*=\s*rabbit_peer_discovery_k8s", conf):
+        plugins = files.get("/etc/rabbitmq/enabled_plugins", "")
+        assert "rabbitmq_peer_discovery_k8s" in plugins, f"k8s peer discovery is configured but enabled_plugins is {plugins!r}"
+
+
+def assert_pooler_policies_use_operator_labels(docs, profile):
+    """CNPG guarantees cnpg.io/poolerName and cnpg.io/podRole on Pooler pods; the template labels are for humans only."""
+    policies = by_kind(docs, "NetworkPolicy")
+    for p in by_kind(docs, "Pooler"):
+        want = {"cnpg.io/poolerName": meta_name(p)}
+        assert any(n["spec"]["podSelector"].get("matchLabels") == want for n in policies), f"no NetworkPolicy selects Pooler {meta_name(p)} by {want}"
+    (pg,) = [n for n in policies if meta_name(n) == CLUSTER]
+    sources = [f["podSelector"].get("matchLabels") for r in pg["spec"]["ingress"] for f in r.get("from", []) if "podSelector" in f]
+    assert {"cnpg.io/podRole": "pooler"} in sources, f"{CLUSTER} policy does not admit poolers by cnpg.io/podRole=pooler: {sources}"
+
+
 def assert_migrate_direct(docs, profile):
     jobs = [j for j in by_kind(docs, "Job") if meta_name(j) == "migrate"]
     assert len(jobs) == 1, f"want exactly one Job migrate, got {len(jobs)}"
@@ -282,6 +306,8 @@ ASSERTIONS = [
     assert_app_pool_matches_pooler,
     assert_redis_set,
     assert_redis_isolated,
+    assert_rabbitmq_peer_discovery_enabled,
+    assert_pooler_policies_use_operator_labels,
 ]
 # The migrate/ render is its own kustomization (a Job's pod template is immutable), run as profile "migrate".
 MIGRATE_ASSERTIONS = [assert_migrate_direct, assert_resources_set, assert_namespace_bloom]

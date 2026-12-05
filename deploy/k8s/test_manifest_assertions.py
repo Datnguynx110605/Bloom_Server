@@ -100,13 +100,27 @@ def data_docs():
         docs.append({"kind": "StatefulSet", "metadata": {"name": name}, "spec": {"template": {
             "metadata": {"labels": {NAME: name}}, "spec": {"containers": [{"name": "redis", "args": args, "resources": SIZED}]}}}})
         docs.append(policy(f"{name}-ingress", name, [{"from": [pod(s)], "ports": [{"port": 6379}]}]))
+    for s in dbs:
+        docs.append({"kind": "NetworkPolicy", "metadata": {"name": f"pg-pooler-{s}"},
+                     "spec": {"podSelector": {"matchLabels": {"cnpg.io/poolerName": f"pg-pooler-{s}"}}, "ingress": [{"from": [pod(s)], "ports": [{"port": 5432}]}]}})
+    docs.append({"kind": "NetworkPolicy", "metadata": {"name": "bloom-pg"}, "spec": {
+        "podSelector": {"matchLabels": {"cnpg.io/cluster": "bloom-pg"}},
+        "ingress": [{"from": [{"podSelector": {"matchLabels": {"cnpg.io/podRole": "pooler"}}}], "ports": [{"port": 5432}]}]}})
+    docs.append({"kind": "ConfigMap", "metadata": {"name": "rabbitmq-config"}, "data": {
+        "20-bloom.conf": "cluster_formation.peer_discovery_backend = rabbit_peer_discovery_k8s\n",
+        "enabled_plugins": "[rabbitmq_management,rabbitmq_peer_discovery_k8s].\n"}})
+    docs.append({"kind": "StatefulSet", "metadata": {"name": "rabbitmq"}, "spec": {"template": {"metadata": {"labels": {}}, "spec": {
+        "volumes": [{"name": "config", "configMap": {"name": "rabbitmq-config"}}],
+        "containers": [{"name": "rabbitmq", "resources": SIZED, "volumeMounts": [
+            {"name": "config", "mountPath": "/etc/rabbitmq/conf.d/20-bloom.conf", "subPath": "20-bloom.conf"},
+            {"name": "config", "mountPath": "/etc/rabbitmq/enabled_plugins", "subPath": "enabled_plugins"}]}]}}}})
     docs.append({"kind": "Job", "metadata": {"name": "migrate"}, "spec": {"template": {"spec": {"containers": [{
         "name": "migrate", "resources": SIZED, "envFrom": [{"secretRef": {"name": "migrate-credentials"}}], "env": [{"name": "PG_HOST", "value": "bloom-pg-rw"}]}]}}}})
     return docs
 
 
 class DataTier(unittest.TestCase):
-    CHECKS = [tm.assert_databases_and_roles, tm.assert_pooler_budgets, tm.assert_app_pool_matches_pooler, tm.assert_redis_set, tm.assert_redis_isolated, tm.assert_migrate_direct, tm.assert_resources_set]
+    CHECKS = [tm.assert_databases_and_roles, tm.assert_pooler_budgets, tm.assert_app_pool_matches_pooler, tm.assert_redis_set, tm.assert_redis_isolated, tm.assert_rabbitmq_peer_discovery_enabled, tm.assert_pooler_policies_use_operator_labels, tm.assert_migrate_direct, tm.assert_resources_set]
 
     def broken(self, mutate):
         docs = copy.deepcopy(data_docs())
@@ -164,6 +178,10 @@ class DataTier(unittest.TestCase):
             "redis open to namespace": (allow({"namespaceSelector": {}}), "assert_redis_isolated"),
             "redis rule without ports": (lambda docs: docs.append(policy("extra", "launch-redis", [{"from": [pod("order")]}])), "assert_redis_isolated"),
             "redis policy removed": (drop("NetworkPolicy", "launch-redis-ingress"), "assert_redis_isolated"),
+            "plugin missing from enabled_plugins": (set_("ConfigMap", "rabbitmq-config", ["data", "enabled_plugins"], "[rabbitmq_management].\n"), "assert_rabbitmq_peer_discovery_enabled"),
+            "enabled_plugins not mounted": (set_("StatefulSet", "rabbitmq", ["spec", "template", "spec", "containers", 0, "volumeMounts"], [{"name": "config", "mountPath": "/etc/rabbitmq/conf.d/20-bloom.conf", "subPath": "20-bloom.conf"}]), "assert_rabbitmq_peer_discovery_enabled"),
+            "pooler policy on template label": (set_("NetworkPolicy", "pg-pooler-order", ["spec", "podSelector", "matchLabels"], {NAME: "pg-pooler-order"}), "assert_pooler_policies_use_operator_labels"),
+            "bloom-pg admits poolers by template label": (set_("NetworkPolicy", "bloom-pg", ["spec", "ingress", 0, "from", 0, "podSelector", "matchLabels"], {"app.kubernetes.io/component": "pooler"}), "assert_pooler_policies_use_operator_labels"),
             "migrate via pooler": (set_("Job", "migrate", ["spec", "template", "spec", "containers", 0, "env"], [{"name": "PG_HOST", "value": "pg-pooler-order"}]), "assert_migrate_direct"),
             "migrate extra envFrom": (set_("Job", "migrate", ["spec", "template", "spec", "containers", 0, "envFrom"], [{"secretRef": {"name": "migrate-credentials"}}, {"secretRef": {"name": "order-env"}}]), "assert_migrate_direct"),
         }

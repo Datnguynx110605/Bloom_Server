@@ -142,7 +142,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: pg-pooler-identity
+      cnpg.io/poolerName: pg-pooler-identity
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -159,7 +159,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: pg-pooler-catalog
+      cnpg.io/poolerName: pg-pooler-catalog
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -176,7 +176,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: pg-pooler-inventory
+      cnpg.io/poolerName: pg-pooler-inventory
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -193,7 +193,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: pg-pooler-launch
+      cnpg.io/poolerName: pg-pooler-launch
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -210,7 +210,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: pg-pooler-order
+      cnpg.io/poolerName: pg-pooler-order
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -227,7 +227,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: pg-pooler-payment
+      cnpg.io/poolerName: pg-pooler-payment
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -244,7 +244,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: pg-pooler-fulfillment
+      cnpg.io/poolerName: pg-pooler-fulfillment
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -261,7 +261,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: pg-pooler-notification
+      cnpg.io/poolerName: pg-pooler-notification
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -314,7 +314,7 @@ spec:
     - from:
         - podSelector:
             matchLabels:
-              app.kubernetes.io/component: pooler
+              cnpg.io/podRole: pooler
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: migrate

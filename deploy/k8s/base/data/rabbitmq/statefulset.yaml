@@ -41,6 +41,7 @@ spec:
           volumeMounts:
             - {name: data, mountPath: /var/lib/rabbitmq}
             - {name: config, mountPath: /etc/rabbitmq/conf.d/20-bloom.conf, subPath: 20-bloom.conf, readOnly: true}
+            - {name: config, mountPath: /etc/rabbitmq/enabled_plugins, subPath: enabled_plugins, readOnly: true}
             - {name: definitions, mountPath: /etc/rabbitmq/definitions, readOnly: true}
           readinessProbe:
             exec: {command: [rabbitmq-diagnostics, -q, check_running]}

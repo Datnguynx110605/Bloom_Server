@@ -6,6 +6,9 @@ metadata:
     app.kubernetes.io/name: rabbitmq
     app.kubernetes.io/part-of: bloom
 data:
+  # The image enables only management and prometheus; the k8s peer-discovery plugin ships disabled.
+  enabled_plugins: |
+    [rabbitmq_management,rabbitmq_prometheus,rabbitmq_peer_discovery_k8s].
   20-bloom.conf: |
     cluster_formation.peer_discovery_backend = rabbit_peer_discovery_k8s
     cluster_formation.k8s.host = kubernetes.default.svc.cluster.local
