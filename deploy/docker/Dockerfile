@@ -2,7 +2,7 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS projects
 WORKDIR /src
 COPY . .
-RUN find . -type f ! -name '*.csproj' ! -name '*.props' ! -name global.json ! -name Bloom.slnx ! -name dotnet-tools.json -delete
+RUN find . -type f ! -name '*.csproj' ! -name '*.props' ! -name global.json ! -name Bloom.slnx ! -name dotnet-tools.json ! -iname nuget.config ! -name '*.targets' ! -name packages.lock.json -delete && find . -type d -empty -delete
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 ARG PROJECT

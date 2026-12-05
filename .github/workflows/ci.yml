@@ -30,7 +30,9 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
-      - run: dotnet test "${{ matrix.project }}" -c Release
+      - env:
+          PROJECT: ${{ matrix.project }}
+        run: dotnet test "$PROJECT" -c Release
   build:
     needs: test
     if: always()
