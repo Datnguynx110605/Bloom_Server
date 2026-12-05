@@ -1,0 +1,66 @@
+# One trigger per consumer queue of notification-worker; KEDA scales on the busiest one. min 1: the worker runs the outbox relay.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: notification-worker
+  labels:
+    app.kubernetes.io/name: notification
+    app.kubernetes.io/component: worker
+    app.kubernetes.io/part-of: bloom
+spec:
+  scaleTargetRef:
+    name: notification-worker
+  minReplicaCount: 1
+  maxReplicaCount: 4
+  triggers:
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: notification.identity-verification-code}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: notification.identity-staff-invited}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: notification.identity-customer-registered}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: notification.identity-contact-changed}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: notification.identity-account-deleted}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: notification.identity-tokens-revoked}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: notification.order-paid}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: notification.order-cancelled}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: notification.order-preorder-delayed}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: notification.fulfillment-shipment-shipped}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: notification.fulfillment-shipment-delivered}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: notification.fulfillment-delivery-failed}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: notification.fulfillment-return-label-issued}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: notification.fulfillment-return-received}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: notification.fulfillment-return-decided}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: notification.fulfillment-return-closed}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: notification.payment-refund-completed}

@@ -1,0 +1,10 @@
+# The RabbitMQ management URL (with the monitoring-only keda user) lives in Secret keda-rabbitmq, key host.
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: keda-rabbitmq
+spec:
+  secretTargetRef:
+    - parameter: host
+      name: keda-rabbitmq
+      key: host

@@ -210,5 +210,51 @@ class RabbitPermissions(unittest.TestCase):
         self.assertTrue(re.match(order["write"], "inventory.commands"))
 
 
+def obs_docs():
+    docs = [{"kind": "Deployment", "metadata": {"name": n}, "spec": {"template": {"spec": {"containers": [{"name": n}]}}}} for n in tm.OBSERVABILITY]
+    docs[0]["spec"]["template"]["spec"]["volumes"] = [{"name": "config", "configMap": {"name": "otel-collector-config"}}]
+    docs.append({"kind": "ConfigMap", "metadata": {"name": "otel-collector-config"}, "data": {"config.yaml": "prometheus:\n  add_metric_suffixes: false\n"}})
+    docs.append({"kind": "Service", "metadata": {"name": "grafana"}, "spec": {"selector": {NAME: "grafana"}, "ports": [{"port": 3000}]}})
+    return docs
+
+
+def scaled_docs():
+    docs = [{"kind": "Deployment", "metadata": {"name": "order-worker", "labels": {tm.COMPONENT: "worker"}}}]
+    docs.append({"kind": "ScaledObject", "metadata": {"name": "order-worker"}, "spec": {
+        "scaleTargetRef": {"name": "order-worker"}, "minReplicaCount": 1, "maxReplicaCount": 4,
+        "triggers": [{"type": "rabbitmq", "authenticationRef": {"name": "keda-rabbitmq"}, "metadata": {"queueName": "order.payment-succeeded"}}]}})
+    return docs
+
+
+class Observability(unittest.TestCase):
+    def test_valid_passes(self):
+        tm.assert_observability_present(obs_docs(), "single")
+        tm.assert_scaledobjects(scaled_docs(), "ha")
+
+    def test_observability_breaks_fail(self):
+        def drop_loki(d): return [x for x in d if x["metadata"]["name"] != "loki"]
+        def suffixes(d): d[-2]["data"]["config.yaml"] = "add_metric_suffixes: true\n"; return d
+        def grafana_lb(d): d[-1]["spec"]["type"] = "LoadBalancer"; return d
+        def grafana_ingress(d): return d + [{"kind": "Ingress", "metadata": {"name": "x"}, "spec": {"rules": [{"http": {"paths": [{"backend": {"service": {"name": "grafana"}}}]}}]}}]
+        for mutate in (drop_loki, suffixes, grafana_lb, grafana_ingress):
+            with self.subTest(mutate.__name__), self.assertRaises(AssertionError):
+                tm.assert_observability_present(mutate(copy.deepcopy(obs_docs())), "single")
+
+    def test_scaledobject_breaks_fail(self):
+        def so(d): return d[1]["spec"]
+        def wrong_target(d): so(d)["scaleTargetRef"]["name"] = "order-api"; return d
+        def min_zero(d): so(d)["minReplicaCount"] = 0; return d
+        def no_auth(d): del so(d)["triggers"][0]["authenticationRef"]; return d
+        def wrong_auth(d): so(d)["triggers"][0]["authenticationRef"]["name"] = "other"; return d
+        def no_triggers(d): so(d)["triggers"] = []; return d
+        def none(d): return d[:1]
+        for mutate in (wrong_target, min_zero, no_auth, wrong_auth, no_triggers, none):
+            with self.subTest(mutate.__name__), self.assertRaises(AssertionError):
+                tm.assert_scaledobjects(mutate(copy.deepcopy(scaled_docs())), "ha")
+
+    def test_scaledobjects_not_asserted_on_single(self):
+        tm.assert_scaledobjects([], "single")
+
+
 if __name__ == "__main__":
     unittest.main()

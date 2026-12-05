@@ -1,0 +1,21 @@
+# One trigger per consumer queue of payment-worker; KEDA scales on the busiest one. min 1: the worker runs the outbox relay.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: payment-worker
+  labels:
+    app.kubernetes.io/name: payment
+    app.kubernetes.io/component: worker
+    app.kubernetes.io/part-of: bloom
+spec:
+  scaleTargetRef:
+    name: payment-worker
+  minReplicaCount: 1
+  maxReplicaCount: 4
+  triggers:
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: payment.refund-payment}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: payment.cancel-payment}

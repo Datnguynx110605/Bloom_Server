@@ -293,6 +293,43 @@ def assert_ingress_host(docs, profile):
         assert hosts and set(hosts) == {host}, f"{meta_name(ing)}: hosts {hosts}, want {host}"
 
 
+OBSERVABILITY = ["otel-collector", "prometheus", "tempo", "loki", "grafana"]
+
+
+def assert_observability_present(docs, profile):
+    workloads = {meta_name(d): d for d in by_kind(docs, "Deployment") + by_kind(docs, "StatefulSet")}
+    missing = [n for n in OBSERVABILITY if n not in workloads]
+    assert not missing, f"observability workloads missing: {missing}"
+    maps = {meta_name(c): c.get("data", {}) for c in by_kind(docs, "ConfigMap")}
+    mounted = [maps.get(v["configMap"]["name"], {}) for v in pod_spec(workloads["otel-collector"]).get("volumes", []) if "configMap" in v]
+    assert any("add_metric_suffixes: false" in t for m in mounted for t in m.values()), "collector config lacks add_metric_suffixes: false (R10)"
+    # Spec 6.3: Grafana is reached by port-forward only.
+    for s in by_kind(docs, "Service"):
+        if s["spec"].get("selector", {}).get(NAME) == "grafana":
+            assert s["spec"].get("type", "ClusterIP") == "ClusterIP", f"Service/{meta_name(s)}: Grafana must not leave the cluster"
+    for ing in by_kind(docs, "Ingress"):
+        assert "grafana" not in json.dumps(ing["spec"]), f"Ingress/{meta_name(ing)} routes to Grafana"
+
+
+def assert_scaledobjects(docs, profile):
+    """Profile ha only: single drops the ScaledObjects (Task 6)."""
+    if profile != "ha":
+        return
+    workers = {meta_name(d) for d in by_kind(docs, "Deployment") if d["metadata"].get("labels", {}).get(COMPONENT) == "worker"}
+    scaled = by_kind(docs, "ScaledObject")
+    assert scaled, "no ScaledObjects"
+    for so in scaled:
+        where = f"ScaledObject/{meta_name(so)}"
+        target = so["spec"]["scaleTargetRef"]["name"]
+        assert target in workers and re.fullmatch(r"[a-z]+-worker", target), f"{where}: target {target!r} is not a <svc>-worker Deployment"
+        assert so["spec"].get("minReplicaCount", 1) >= 1, f"{where}: minReplicaCount < 1 (workers run the outbox relay)"
+        triggers = so["spec"].get("triggers", [])
+        assert triggers, f"{where}: no triggers"
+        for t in triggers:
+            if t["type"] == "rabbitmq":
+                assert t.get("authenticationRef", {}).get("name") == "keda-rabbitmq", f"{where}: trigger {t['metadata'].get('queueName')} lacks authenticationRef keda-rabbitmq"
+
+
 ASSERTIONS = [
     assert_each_service_has_api_and_worker,
     assert_env_from_own_secret_only,
@@ -308,6 +345,8 @@ ASSERTIONS = [
     assert_redis_isolated,
     assert_rabbitmq_peer_discovery_enabled,
     assert_pooler_policies_use_operator_labels,
+    assert_observability_present,
+    assert_scaledobjects,
 ]
 # The migrate/ render is its own kustomization (a Job's pod template is immutable), run as profile "migrate".
 MIGRATE_ASSERTIONS = [assert_migrate_direct, assert_resources_set, assert_namespace_bloom]
