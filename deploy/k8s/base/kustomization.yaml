@@ -1,0 +1,22 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: bloom
+resources:
+  - namespace.yaml
+  - services/gateway
+  - services/identity
+  - services/catalog
+  - services/inventory
+  - services/launch
+  - services/order
+  - services/payment
+  - services/fulfillment
+  - services/notification
+  - data
+  - observability
+  - gateway/ingress.yaml
+  - network-policies/default-deny-ingress.yaml
+  - network-policies/gateway-from-ingress-nginx.yaml
+  - network-policies/acme-http01-solver.yaml
+  - network-policies/services-from-gateway.yaml
+  - network-policies/grpc.yaml

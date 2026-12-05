@@ -1,0 +1,79 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: bloom-identity
+spec:
+  name: bloom_identity
+  owner: identity
+  cluster:
+    name: bloom-pg
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: bloom-catalog
+spec:
+  name: bloom_catalog
+  owner: catalog
+  cluster:
+    name: bloom-pg
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: bloom-inventory
+spec:
+  name: bloom_inventory
+  owner: inventory
+  cluster:
+    name: bloom-pg
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: bloom-launch
+spec:
+  name: bloom_launch
+  owner: launch
+  cluster:
+    name: bloom-pg
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: bloom-order
+spec:
+  name: bloom_order
+  owner: order
+  cluster:
+    name: bloom-pg
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: bloom-payment
+spec:
+  name: bloom_payment
+  owner: payment
+  cluster:
+    name: bloom-pg
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: bloom-fulfillment
+spec:
+  name: bloom_fulfillment
+  owner: fulfillment
+  cluster:
+    name: bloom-pg
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: bloom-notification
+spec:
+  name: bloom_notification
+  owner: notification
+  cluster:
+    name: bloom-pg

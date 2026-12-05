@@ -1,0 +1,53 @@
+{
+  "gateway": {
+    "configure": "^(api-gateway\\.tokens-revoked|identity\\.events)$",
+    "write": "^api-gateway\\.tokens-revoked$",
+    "read": "^(api-gateway\\.tokens-revoked|identity\\.events)$"
+  },
+  "identity": {
+    "configure": "^(identity\\..*|catalog\\.events|inventory\\.events|launch\\.events|order\\.events|payment\\.events|fulfillment\\.events|notification\\.events)$",
+    "write": "^(identity\\..*|amq\\.default)$",
+    "read": "^(identity\\..*|catalog\\.events|inventory\\.events|launch\\.events|order\\.events|payment\\.events|fulfillment\\.events|notification\\.events)$"
+  },
+  "catalog": {
+    "configure": "^(catalog\\..*|identity\\.events|order\\.events|launch\\.events)$",
+    "write": "^(catalog\\..*|amq\\.default)$",
+    "read": "^(catalog\\..*|identity\\.events|order\\.events|launch\\.events)$"
+  },
+  "inventory": {
+    "configure": "^(inventory\\..*|fulfillment\\.events|order\\.events)$",
+    "write": "^(inventory\\..*|amq\\.default)$",
+    "read": "^(inventory\\..*|fulfillment\\.events|order\\.events)$"
+  },
+  "launch": {
+    "configure": "^(launch\\..*|order\\.events)$",
+    "write": "^(launch\\..*|amq\\.default)$",
+    "read": "^(launch\\..*|order\\.events)$"
+  },
+  "order": {
+    "configure": "^(order\\..*|inventory\\.events|launch\\.events|payment\\.events|fulfillment\\.events|identity\\.events|inventory\\.commands|launch\\.commands|payment\\.commands)$",
+    "write": "^(order\\..*|amq\\.default|inventory\\.commands|launch\\.commands|payment\\.commands)$",
+    "read": "^(order\\..*|inventory\\.events|launch\\.events|payment\\.events|fulfillment\\.events|identity\\.events)$"
+  },
+  "payment": {
+    "configure": "^payment\\..*$",
+    "write": "^(payment\\..*|amq\\.default)$",
+    "read": "^payment\\..*$"
+  },
+  "fulfillment": {
+    "configure": "^(fulfillment\\..*|order\\.events|payment\\.events|identity\\.events|inventory\\.commands|payment\\.commands)$",
+    "write": "^(fulfillment\\..*|amq\\.default|inventory\\.commands|payment\\.commands)$",
+    "read": "^(fulfillment\\..*|order\\.events|payment\\.events|identity\\.events)$"
+  },
+  "notification": {
+    "configure": "^(notification\\..*|identity\\.events|order\\.events|fulfillment\\.events|payment\\.events)$",
+    "write": "^(notification\\..*|amq\\.default)$",
+    "read": "^(notification\\..*|identity\\.events|order\\.events|fulfillment\\.events|payment\\.events)$"
+  },
+  "keda": {
+    "tags": "monitoring",
+    "configure": "^$",
+    "write": "^$",
+    "read": "^$"
+  }
+}

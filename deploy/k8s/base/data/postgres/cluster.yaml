@@ -1,0 +1,70 @@
+# CloudNativePG needs operator >= 1.26 (Database CRD) and the Barman Cloud plugin (native barmanObjectStore is deprecated); pinned in bootstrap/addons.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: bloom-pg
+spec:
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:17.6
+  storage:
+    size: 20Gi
+    storageClass: local-path
+  resources:
+    requests: {cpu: 250m, memory: 1Gi}
+    limits: {memory: 1536Mi}
+  postgresql:
+    parameters:
+      max_connections: "200"
+      archive_timeout: 5min # RPO <= 5 min (HLD-ADR-014)
+  managed:
+    roles:
+      - name: identity
+        ensure: present
+        login: true
+        passwordSecret:
+          name: pg-role-identity
+      - name: catalog
+        ensure: present
+        login: true
+        passwordSecret:
+          name: pg-role-catalog
+      - name: inventory
+        ensure: present
+        login: true
+        passwordSecret:
+          name: pg-role-inventory
+      - name: launch
+        ensure: present
+        login: true
+        passwordSecret:
+          name: pg-role-launch
+      - name: order
+        ensure: present
+        login: true
+        passwordSecret:
+          name: pg-role-order
+      - name: payment
+        ensure: present
+        login: true
+        passwordSecret:
+          name: pg-role-payment
+      - name: fulfillment
+        ensure: present
+        login: true
+        passwordSecret:
+          name: pg-role-fulfillment
+      - name: notification
+        ensure: present
+        login: true
+        passwordSecret:
+          name: pg-role-notification
+      - name: inventory_app
+        ensure: present
+        login: true
+        passwordSecret:
+          name: pg-role-inventory-app
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: bloom-pg-backups

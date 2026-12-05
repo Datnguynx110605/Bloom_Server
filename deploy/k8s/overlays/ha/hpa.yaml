@@ -1,0 +1,36 @@
+# HLD 9.5: gateway and launch API scale horizontally on CPU. The Deployments omit spec.replicas (the HPA owns it).
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: gateway-api
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: bloom
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: gateway-api}
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 70}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: launch-api
+  labels:
+    app.kubernetes.io/name: launch
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: bloom
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: launch-api}
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 70}

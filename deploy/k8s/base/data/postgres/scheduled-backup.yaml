@@ -1,0 +1,13 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: bloom-pg-daily
+spec:
+  schedule: "0 0 2 * * *" # six fields (seconds first), daily 02:00 UTC
+  immediate: true
+  backupOwnerReference: self
+  method: plugin
+  cluster:
+    name: bloom-pg
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io

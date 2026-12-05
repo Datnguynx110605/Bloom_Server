@@ -372,14 +372,14 @@ The delivery-failure flow (ORD-R12, R13, R17) follows the same shape, also orche
 | Workers | Scaled on RabbitMQ queue length by KEDA |
 | PostgreSQL | One CloudNativePG cluster (primary + 1 replica, automatic failover), 8 databases with separate credentials |
 | Connection pooling | CloudNativePG Pooler (PgBouncer, transaction mode) in front of the cluster. Each service has a fixed server-connection budget (launch and order largest), and app-side pool sizes are capped to match, so autoscaling can't exhaust Postgres. |
-| Object storage | S3-compatible (MinIO locally): product images (catalog, public read) and database backups |
+| Object storage | S3-compatible (MinIO locally, S3 in the cloud): product images (catalog, public read) and database backups |
 | Backup | CloudNativePG continuous WAL archiving + daily base backup to object storage (MinIO locally, S3-compatible in the cloud). Restore rehearsed once and documented. |
 | Redis | One instance per service. gateway and launch: replica + automatic failover. launch: AOF persistence (fsync every second). Others: single instance (rebuildable cache). catalog, identity, launch, order, inventory, fulfillment and notification also hold cache-aside read caches there (10 min public and staff views, 60 s per-user data, each an upper bound spread down by up to 10%; Redis down = read Postgres; concurrent misses of one entry merge into one load per pod) ([HLD-ADR-023](adr/HLD-ADR-023-cache-aside-read-caches.md), [HLD-ADR-025](adr/HLD-ADR-025-cache-stampede-protection.md)). |
 | RabbitMQ | 3-node cluster, quorum queues |
 | Ingress | ingress-nginx (or the cloud load balancer) terminates TLS with cert-manager certificates; forwards to api-gateway |
 | Service mesh | Linkerd (mTLS, allow rules) |
 | Observability | Grafana, Tempo, Prometheus, Loki |
-| Environments | Docker Compose for development (Mailpit for email); Kubernetes (kind/k3d locally; cloud-ready) as the deployment target |
+| Environments | Docker Compose for development (Mailpit for email); Kubernetes (kind/k3d locally; AWS EC2 with k3s, single-node or HA profile, [HLD-ADR-026](adr/HLD-ADR-026-k3s-on-ec2-deployment-profiles.md)) as the deployment target |
 | Code and CI/CD | Monorepo: one folder per service, shared `.proto` contracts, a shared library for plumbing only (outbox, inbox, telemetry). GitHub Actions builds, tests and pushes images for changed services only, then applies their manifests to the cluster. |
 
 ## 10. Decision records
@@ -411,6 +411,7 @@ The delivery-failure flow (ORD-R12, R13, R17) follows the same shape, also orche
 | [HLD-ADR-023](adr/HLD-ADR-023-cache-aside-read-caches.md) | Cache-aside read caches in every service |
 | [HLD-ADR-024](adr/HLD-ADR-024-cursor-pagination.md) | Cursor (keyset) pagination for every list |
 | [HLD-ADR-025](adr/HLD-ADR-025-cache-stampede-protection.md) | Cache stampede protection: TTLs spread down by up to 10%, concurrent misses merged per pod |
+| [HLD-ADR-026](adr/HLD-ADR-026-k3s-on-ec2-deployment-profiles.md) | k3s on AWS EC2: `single` and `ha` Kustomize profiles (amends HLD-ADR-014) |
 
 ## 11. Risks
 

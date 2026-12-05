@@ -1,0 +1,30 @@
+# One trigger per consumer queue of catalog-worker; KEDA scales on the busiest one. min 1: the worker runs the outbox relay.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: catalog-worker
+  labels:
+    app.kubernetes.io/name: catalog
+    app.kubernetes.io/component: worker
+    app.kubernetes.io/part-of: bloom
+spec:
+  scaleTargetRef:
+    name: catalog-worker
+  minReplicaCount: 1
+  maxReplicaCount: 4
+  triggers:
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: catalog.launch-stage-changed}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: catalog.order-delivered}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: catalog.customer-registered}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: catalog.contact-changed}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: catalog.account-deleted}

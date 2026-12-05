@@ -1,0 +1,145 @@
+name: deploy
+# Deploys only what `ci` has just proven on main (spec 6.6). Nothing here runs for feature branches or pull requests.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  deploy:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.event == 'push'
+    # On the job, not the workflow: ci finishes for every branch and PR, and a workflow-level group would let those skipped runs
+    # replace a pending main deploy. A skipped job never joins the group.
+    concurrency:
+      group: deploy
+      cancel-in-progress: false # a deploy in flight finishes; the next waits its turn
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      BLOOM_PROFILE: ${{ vars.BLOOM_PROFILE }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0 # the diff against the deployed sha needs history
+
+      - name: Install pinned kubectl and kustomize
+        run: |
+          set -euo pipefail
+          curl -fsSLo "$RUNNER_TEMP/kubectl" https://dl.k8s.io/release/v1.33.13/bin/linux/amd64/kubectl
+          echo "316d712726d857c20744c57cb36aa47cfc79bc0af7e82cebf3780244b654c073  $RUNNER_TEMP/kubectl" | sha256sum -c -
+          curl -fsSLo "$RUNNER_TEMP/kustomize.tgz" https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.7.1/kustomize_v5.7.1_linux_amd64.tar.gz
+          echo "ea375e7372f9aa029129d4b2d16c66b7750b7f1213c4f66f910d981c895818d8  $RUNNER_TEMP/kustomize.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          install -m 0755 "$RUNNER_TEMP/kubectl" "$RUNNER_TEMP/bin/kubectl"
+          tar -xzf "$RUNNER_TEMP/kustomize.tgz" -C "$RUNNER_TEMP/bin" kustomize
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Write kubeconfig
+        env:
+          KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$KUBECONFIG_B64" | base64 -d > "$RUNNER_TEMP/kubeconfig"
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+
+      - name: Read what runs in the cluster
+        id: state
+        run: |
+          set -euo pipefail
+          # --ignore-not-found: no ConfigMap means a first deploy; any other failure (auth, network) stops the run.
+          sha="$(kubectl -n bloom get configmap deploy-state --ignore-not-found -o jsonpath='{.data.sha}')"
+          echo "deployed=$sha" >> "$GITHUB_OUTPUT"
+          # "<deployment> <image>" per line: changed_services.py builds every service whose image carries no tag to keep.
+          kubectl -n bloom get deployments -o jsonpath='{range .items[*]}{.metadata.name} {.spec.template.spec.containers[0].image}{"\n"}{end}' > "$RUNNER_TEMP/images.txt"
+
+      - name: Refuse placeholder secrets
+        run: python3 -I deploy/k8s/changed_services.py --check-placeholders
+
+      # skip=true when this commit is older than the one running (ci runs can finish out of order): the steps below that
+      # change the cluster check it, so an older commit never rolls production back.
+      - name: Detect changed services
+        id: changed
+        env:
+          DEPLOYED_SHA: ${{ steps.state.outputs.deployed }}
+        run: python3 -I deploy/k8s/changed_services.py "$DEPLOYED_SHA" "$HEAD_SHA" "$RUNNER_TEMP/images.txt" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push changed services
+        if: steps.changed.outputs.services != ''
+        env:
+          SERVICES: ${{ steps.changed.outputs.services }}
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          for svc in $SERVICES; do # one at a time: nine .NET publishes in parallel would not fit the runner
+            name="${svc^}"
+            docker buildx build --platform linux/amd64 --file deploy/docker/Dockerfile --target app \
+              --build-arg "PROJECT=src/$name/Bloom.$name" --build-arg "ASSEMBLY=Bloom.$name" \
+              --tag "ghcr.io/$owner/bloom-$svc:$HEAD_SHA" --push .
+          done
+
+      - name: Run migrations
+        if: steps.changed.outputs.migrate == 'true'
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          docker buildx build --platform linux/amd64 --file deploy/docker/Dockerfile --target migrate \
+            --tag "ghcr.io/$owner/bloom-migrate:$HEAD_SHA" --push .
+          # A Job's pod template is immutable, so the previous Job goes first.
+          kubectl -n bloom delete job migrate --ignore-not-found
+          (cd deploy/k8s/migrate && kustomize edit set image "bloom-migrate=ghcr.io/$owner/bloom-migrate:$HEAD_SHA")
+          # The pinned kustomize (the one check.sh validates), not kubectl's embedded one.
+          kustomize build deploy/k8s/migrate | kubectl apply -f -
+          if ! kubectl -n bloom wait --for=condition=complete job/migrate --timeout=10m; then
+            kubectl -n bloom describe job/migrate || true
+            kubectl -n bloom logs job/migrate --all-containers --tail=-1 || true
+            echo "::error::migrate Job did not complete; nothing was deployed"
+            exit 1
+          fi
+
+      - name: Apply manifests
+        if: steps.changed.outputs.skip != 'true'
+        env:
+          BUILT_SERVICES: ${{ steps.changed.outputs.services }}
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          profile="${BLOOM_PROFILE:-single}"
+          case "$profile" in single | ha) ;; *) echo "::error::BLOOM_PROFILE must be single or ha, got '$profile'"; exit 1 ;; esac
+          cd "deploy/k8s/overlays/$profile"
+          for svc in gateway identity catalog inventory launch order payment fulfillment notification; do
+            case " $BUILT_SERVICES " in
+              *" $svc "*) tag="$HEAD_SHA" ;;
+              *)
+                # Unchanged: keep whatever is running, so this apply does not roll it back to the placeholder image name.
+                image="$(kubectl -n bloom get deployment "$svc-api" -o jsonpath='{.spec.template.spec.containers[0].image}')"
+                case "$image" in *:*) tag="${image##*:}" ;; *) echo "::error::$svc-api runs '$image' and was not rebuilt; no tag to keep (it changed since detection)"; exit 1 ;; esac
+                ;;
+            esac
+            kustomize edit set image "bloom-$svc=ghcr.io/$owner/bloom-$svc:$tag"
+          done
+          kustomize build . | kubectl apply -f -
+
+      - name: Wait for rollouts
+        if: steps.changed.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          for d in $(kubectl -n bloom get deployments -o name); do
+            kubectl -n bloom rollout status "$d" --timeout=10m
+          done
+
+      - name: Record deployed sha
+        if: steps.changed.outputs.skip != 'true'
+        run: kubectl -n bloom create configmap deploy-state --from-literal=sha="$HEAD_SHA" --dry-run=client -o yaml | kubectl -n bloom apply -f -

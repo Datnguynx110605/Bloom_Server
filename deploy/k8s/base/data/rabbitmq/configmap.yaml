@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rabbitmq-config
+  labels:
+    app.kubernetes.io/name: rabbitmq
+    app.kubernetes.io/part-of: bloom
+data:
+  # The image enables only management and prometheus; the k8s peer-discovery plugin ships disabled.
+  enabled_plugins: |
+    [rabbitmq_management,rabbitmq_prometheus,rabbitmq_peer_discovery_k8s].
+  20-bloom.conf: |
+    cluster_formation.peer_discovery_backend = rabbit_peer_discovery_k8s
+    cluster_formation.k8s.host = kubernetes.default.svc.cluster.local
+    cluster_formation.k8s.address_type = hostname
+    cluster_formation.k8s.service_name = rabbitmq-nodes
+    cluster_formation.k8s.hostname_suffix = .rabbitmq-nodes.bloom.svc.cluster.local
+    cluster_formation.node_cleanup.interval = 30
+    cluster_formation.node_cleanup.only_log_warning = true
+    load_definitions = /etc/rabbitmq/definitions/definitions.json
+    # Quorum queues declared on single keep one member; this grows them onto the nodes that join on the switch to ha (RabbitMQ 4.1 quorum-queues docs, CMR).
+    quorum_queue.continuous_membership_reconciliation.enabled = true
+    quorum_queue.continuous_membership_reconciliation.target_group_size = 3

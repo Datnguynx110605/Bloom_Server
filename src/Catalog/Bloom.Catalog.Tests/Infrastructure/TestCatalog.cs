@@ -96,6 +96,12 @@ public sealed class TestCatalog : IAsyncDisposable
             await db.Database.MigrateAsync();
         }
         await app.StartAsync();
+        if (!options.Config.ContainsKey("Catalog:Redis"))
+        {
+            // The app connects at startup and fails commands at once while disconnected, so a slow connect would make the first reads of a test skip the cache write.
+            var redis = app.Services.GetRequiredService<IConnectionMultiplexer>();
+            await Poll.UntilAsync(() => Task.FromResult(redis.IsConnected), 10, "the app's Redis connection");
+        }
         var server = app.GetTestServer();
         return new TestCatalog(app, GrpcChannel.ForAddress(server.BaseAddress, new() { HttpHandler = server.CreateHandler() }))
         {

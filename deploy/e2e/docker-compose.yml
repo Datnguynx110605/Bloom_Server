@@ -20,7 +20,7 @@ services:
       Fakes__Shippo__WebhookUrl: http://gateway:8080/webhooks/shippo/${LT_SHIPPO_WEBHOOK_SECRET}
     cpus: !reset null
 
-  # ---- Shippo goes to the fake (Task 1: Fulfillment:Shippo:BaseUrl, used as given, so the trailing slash matters) ----
+  # ---- Shippo goes to the fake (Fulfillment:Shippo:BaseUrl, used as given, so the trailing slash matters) ----
   fulfillment-api:
     environment:
       Fulfillment__Shippo__BaseUrl: http://fakes:8080/shippo/

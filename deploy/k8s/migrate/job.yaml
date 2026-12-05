@@ -1,0 +1,31 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+  labels:
+    app.kubernetes.io/name: migrate
+    app.kubernetes.io/part-of: bloom
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      annotations:
+        linkerd.io/inject: disabled # ha injects the whole namespace; a sidecar never exits, so the Job would not complete
+      labels:
+        app.kubernetes.io/name: migrate
+        app.kubernetes.io/part-of: bloom
+    spec:
+      restartPolicy: Never
+      imagePullSecrets:
+        - name: ghcr-pull
+      containers:
+        - name: migrate
+          image: bloom-migrate
+          env:
+            - {name: PG_HOST, value: bloom-pg-rw} # the primary directly: migrations need session features, not the transaction-mode Pooler
+          envFrom:
+            - secretRef: {name: migrate-credentials}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 384Mi}

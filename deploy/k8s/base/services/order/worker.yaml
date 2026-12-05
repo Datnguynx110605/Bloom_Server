@@ -1,0 +1,41 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-worker
+  labels:
+    app.kubernetes.io/name: order
+    app.kubernetes.io/component: worker
+    app.kubernetes.io/part-of: bloom
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: order
+      app.kubernetes.io/component: worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: order
+        app.kubernetes.io/component: worker
+        app.kubernetes.io/part-of: bloom
+    spec:
+      serviceAccountName: order
+      imagePullSecrets:
+        - name: ghcr-pull
+      containers:
+        - name: worker
+          image: bloom-order
+          ports:
+            - {name: http, containerPort: 8080}
+          env:
+            - {name: Order__Mode, value: worker}
+          envFrom:
+            - secretRef: {name: order-env}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 192Mi}

@@ -7,6 +7,7 @@
 | **Status** | Accepted |
 | **Date** | 2026-10-31 |
 | **Deciders** | Project owner |
+| **Amended by** | [HLD-ADR-026](HLD-ADR-026-k3s-on-ec2-deployment-profiles.md) |
 | **Related** | QA-01, HG-2, HG-4, [high-level-design.md §9.5](../high-level-design.md#95-deployment-topology) |
 
 ## Context

@@ -1,0 +1,63 @@
+# One trigger per consumer queue of order-worker; KEDA scales on the busiest one. min 1: the worker runs the outbox relay.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: order-worker
+  labels:
+    app.kubernetes.io/name: order
+    app.kubernetes.io/component: worker
+    app.kubernetes.io/part-of: bloom
+spec:
+  scaleTargetRef:
+    name: order-worker
+  minReplicaCount: 1
+  maxReplicaCount: 4
+  triggers:
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: order.payment-succeeded}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: order.payment-failed}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: order.inventory-reservation-released}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: order.inventory-stock-allocated}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: order.launch-stage-changed}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: order.payment-refund-completed}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: order.payment-refund-failed}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: order.launch-hold-released}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: order.fulfillment-packing-started}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: order.fulfillment-shipment-shipped}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: order.fulfillment-shipment-delivered}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: order.fulfillment-delivery-failed}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: order.fulfillment-return-requested}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: order.fulfillment-return-closed}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: order.fulfillment-return-decided}
+    - type: rabbitmq
+      authenticationRef: {name: keda-rabbitmq}
+      metadata: {protocol: http, mode: QueueLength, value: "100", queueName: order.identity-account-deleted}

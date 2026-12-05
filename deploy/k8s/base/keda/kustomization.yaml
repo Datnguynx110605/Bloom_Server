@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - trigger-auth.yaml
+  - gateway-worker.yaml
+  - identity-worker.yaml
+  - catalog-worker.yaml
+  - inventory-worker.yaml
+  - launch-worker.yaml
+  - order-worker.yaml
+  - payment-worker.yaml
+  - fulfillment-worker.yaml
+  - notification-worker.yaml

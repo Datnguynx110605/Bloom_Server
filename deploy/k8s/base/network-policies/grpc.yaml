@@ -1,0 +1,99 @@
+# gRPC (8081) edges: HLD section 7.1, one policy per callee.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: grpc-to-catalog
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: catalog
+      app.kubernetes.io/component: api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: order}}
+        - podSelector: {matchLabels: {app.kubernetes.io/name: launch}}
+        - podSelector: {matchLabels: {app.kubernetes.io/name: inventory}}
+      ports:
+        - {protocol: TCP, port: 8081}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: grpc-to-inventory
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: inventory
+      app.kubernetes.io/component: api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: order}}
+        - podSelector: {matchLabels: {app.kubernetes.io/name: fulfillment}}
+      ports:
+        - {protocol: TCP, port: 8081}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: grpc-to-launch
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: launch
+      app.kubernetes.io/component: api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: order}}
+      ports:
+        - {protocol: TCP, port: 8081}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: grpc-to-payment
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: payment
+      app.kubernetes.io/component: api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: order}}
+      ports:
+        - {protocol: TCP, port: 8081}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: grpc-to-fulfillment
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: fulfillment
+      app.kubernetes.io/component: api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: order}}
+      ports:
+        - {protocol: TCP, port: 8081}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: grpc-to-order
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: order
+      app.kubernetes.io/component: api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: identity}}
+      ports:
+        - {protocol: TCP, port: 8081}

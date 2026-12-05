@@ -1,0 +1,19 @@
+# Placeholders: the bucket name and region are replaced with the real ones (see deploy/k8s/README.md).
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: bloom-pg-backups
+spec:
+  # Base backups and the WAL they need are kept 30 days (plugin-barman-cloud retentionPolicy; the docs name no backup retention, so 30d is the owner's call to change).
+  retentionPolicy: 30d
+  configuration:
+    destinationPath: s3://bloom-pg-backups/
+    s3Credentials:
+      accessKeyId: {name: cnpg-backup-s3, key: ACCESS_KEY_ID}
+      secretAccessKey: {name: cnpg-backup-s3, key: ACCESS_SECRET_KEY}
+  instanceSidecarConfiguration:
+    env:
+      - {name: AWS_REGION, value: us-east-1}
+    resources:
+      requests: {cpu: 25m, memory: 64Mi}
+      limits: {memory: 128Mi}

@@ -1,0 +1,227 @@
+# One Pooler per service: a CNPG Pooler's parameters are global to it, so per-service budgets need separate Poolers (HLD-ADR-004).
+# max_client_conn (pgbouncer's default is 100) covers every pod's own Npgsql pool at full ha scale-out: launch 6 API (HPA max) + 4 workers
+# (KEDA max) x 40 = 400 -> 500; order 5 pods x 40 = 200 -> 250; the other six 5 pods x 15 = 75 -> 100. test_manifests.py asserts the arithmetic.
+# default_pool_size is the service's Maximum Pool Size in its .env.example; the sum (170) stays 20 below max_connections (200).
+apiVersion: postgresql.cnpg.io/v1
+kind: Pooler
+metadata:
+  name: pg-pooler-identity
+spec:
+  cluster:
+    name: bloom-pg
+  instances: 1
+  type: rw
+  pgbouncer:
+    poolMode: transaction
+    parameters:
+      default_pool_size: "15"
+      max_client_conn: "100"
+      max_prepared_statements: "100"
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pg-pooler-identity
+        app.kubernetes.io/component: pooler
+        app.kubernetes.io/part-of: bloom
+    spec:
+      containers:
+        - name: pgbouncer
+          resources:
+            requests: {cpu: 25m, memory: 48Mi}
+            limits: {memory: 96Mi}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Pooler
+metadata:
+  name: pg-pooler-catalog
+spec:
+  cluster:
+    name: bloom-pg
+  instances: 1
+  type: rw
+  pgbouncer:
+    poolMode: transaction
+    parameters:
+      default_pool_size: "15"
+      max_client_conn: "100"
+      max_prepared_statements: "100"
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pg-pooler-catalog
+        app.kubernetes.io/component: pooler
+        app.kubernetes.io/part-of: bloom
+    spec:
+      containers:
+        - name: pgbouncer
+          resources:
+            requests: {cpu: 25m, memory: 48Mi}
+            limits: {memory: 96Mi}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Pooler
+metadata:
+  name: pg-pooler-inventory
+spec:
+  cluster:
+    name: bloom-pg
+  instances: 1
+  type: rw
+  pgbouncer:
+    poolMode: transaction
+    parameters:
+      default_pool_size: "15"
+      max_client_conn: "100"
+      max_prepared_statements: "100"
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pg-pooler-inventory
+        app.kubernetes.io/component: pooler
+        app.kubernetes.io/part-of: bloom
+    spec:
+      containers:
+        - name: pgbouncer
+          resources:
+            requests: {cpu: 25m, memory: 48Mi}
+            limits: {memory: 96Mi}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Pooler
+metadata:
+  name: pg-pooler-launch
+spec:
+  cluster:
+    name: bloom-pg
+  instances: 1
+  type: rw
+  pgbouncer:
+    poolMode: transaction
+    parameters:
+      default_pool_size: "40"
+      max_client_conn: "500"
+      max_prepared_statements: "100"
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pg-pooler-launch
+        app.kubernetes.io/component: pooler
+        app.kubernetes.io/part-of: bloom
+    spec:
+      containers:
+        - name: pgbouncer
+          resources:
+            requests: {cpu: 25m, memory: 48Mi}
+            limits: {memory: 96Mi}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Pooler
+metadata:
+  name: pg-pooler-order
+spec:
+  cluster:
+    name: bloom-pg
+  instances: 1
+  type: rw
+  pgbouncer:
+    poolMode: transaction
+    parameters:
+      default_pool_size: "40"
+      max_client_conn: "250"
+      max_prepared_statements: "100"
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pg-pooler-order
+        app.kubernetes.io/component: pooler
+        app.kubernetes.io/part-of: bloom
+    spec:
+      containers:
+        - name: pgbouncer
+          resources:
+            requests: {cpu: 25m, memory: 48Mi}
+            limits: {memory: 96Mi}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Pooler
+metadata:
+  name: pg-pooler-payment
+spec:
+  cluster:
+    name: bloom-pg
+  instances: 1
+  type: rw
+  pgbouncer:
+    poolMode: transaction
+    parameters:
+      default_pool_size: "15"
+      max_client_conn: "100"
+      max_prepared_statements: "100"
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pg-pooler-payment
+        app.kubernetes.io/component: pooler
+        app.kubernetes.io/part-of: bloom
+    spec:
+      containers:
+        - name: pgbouncer
+          resources:
+            requests: {cpu: 25m, memory: 48Mi}
+            limits: {memory: 96Mi}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Pooler
+metadata:
+  name: pg-pooler-fulfillment
+spec:
+  cluster:
+    name: bloom-pg
+  instances: 1
+  type: rw
+  pgbouncer:
+    poolMode: transaction
+    parameters:
+      default_pool_size: "15"
+      max_client_conn: "100"
+      max_prepared_statements: "100"
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pg-pooler-fulfillment
+        app.kubernetes.io/component: pooler
+        app.kubernetes.io/part-of: bloom
+    spec:
+      containers:
+        - name: pgbouncer
+          resources:
+            requests: {cpu: 25m, memory: 48Mi}
+            limits: {memory: 96Mi}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Pooler
+metadata:
+  name: pg-pooler-notification
+spec:
+  cluster:
+    name: bloom-pg
+  instances: 1
+  type: rw
+  pgbouncer:
+    poolMode: transaction
+    parameters:
+      default_pool_size: "15"
+      max_client_conn: "100"
+      max_prepared_statements: "100"
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pg-pooler-notification
+        app.kubernetes.io/component: pooler
+        app.kubernetes.io/part-of: bloom
+    spec:
+      containers:
+        - name: pgbouncer
+          resources:
+            requests: {cpu: 25m, memory: 48Mi}
+            limits: {memory: 96Mi}

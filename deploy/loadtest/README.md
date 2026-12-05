@@ -4,10 +4,12 @@ A local, throwaway copy of the whole Bloom backend (gateway and the 8 services, 
 container) with fake Stripe and Google, plus k6 tests that measure it through the gateway: `load.js` (steady load),
 `spike.js` (a launch opening) and `stress.js` (find the knee). Design: `docs/superpowers/specs/2026-11-17-loadtest-stack-design.md`.
 
-**DEV-ONLY KEYS.** `loadtest.env` holds throwaway keys (identity signing key, pepper, TOTP key, Data Protection PFX, launch pass key,
-fake Stripe/Google/Shippo secrets, the admin password) and the admin TOTP secret in `seed-staff.sql`. They are committed so the stack
-starts with one command. They are safe only because nothing outside this stack uses them. Never reuse any of them in another
-environment, and never point this stack at real providers (spec 5.6).
+**DEV-ONLY KEYS.** The throwaway keys (identity signing key, pepper, TOTP key, Data Protection PFX, launch pass key, fake
+Stripe/Google/Shippo secrets) and the per-service app settings (connection strings, URLs) live in `src/<Service>/.env.test`, which each
+`-api` and `-worker` container reads through `env_file`. `loadtest.env` holds the stack's own settings (subnet, origin, the admin account
+and its TOTP secret, the fake-provider values the compose file and the tests read); the admin TOTP secret is also in `seed-staff.sql`.
+All of it is committed so the stack starts with one command. It is safe only because nothing outside this stack uses it. Never reuse any
+of it in another environment, and never point this stack at real providers (spec 5.6).
 
 ## Prerequisites
 

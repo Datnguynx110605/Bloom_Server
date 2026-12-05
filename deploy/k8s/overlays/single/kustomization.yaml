@@ -1,0 +1,27 @@
+# single (spec 6.7): the base is already one replica everywhere with small requests/limits (and no KEDA: that is added by ha), so this
+# overlay only shortens observability retention. No Linkerd: NetworkPolicies are the trust boundary.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: bloom
+resources:
+  - ../../base
+configMapGenerator:
+  - name: site
+    envs: [site.env]
+generatorOptions:
+  disableNameSuffixHash: true
+replacements:
+  - source: {kind: ConfigMap, name: site, fieldPath: data.API_HOST}
+    targets:
+      - select: {kind: Ingress, name: gateway}
+        fieldPaths: [spec.rules.0.host, spec.tls.0.hosts.0]
+patches:
+  - target: {kind: StatefulSet, name: prometheus}
+    patch: |-
+      - {op: replace, path: /spec/template/spec/containers/0/args/2, value: --storage.tsdb.retention.time=3d}
+  - target: {kind: StatefulSet, name: loki}
+    patch: |-
+      - {op: replace, path: /spec/template/spec/containers/0/env/0/value, value: 72h}
+  - target: {kind: StatefulSet, name: tempo}
+    patch: |-
+      - {op: replace, path: /spec/template/spec/containers/0/env/0/value, value: 24h}

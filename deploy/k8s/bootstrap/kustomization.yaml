@@ -1,0 +1,15 @@
+# One-time cluster setup, applied by the owner (README), never by CI. No `namespace:` here: the add-ons live in kube-system and
+# the namespaced objects name theirs. cluster-issuer.yaml needs cert-manager's CRDs: on a fresh cluster apply once, wait for the
+# cert-manager and cnpg HelmCharts to install, then apply again.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - ci-rbac.yaml
+  - cluster-issuer.yaml
+  - addons/ingress-nginx.yaml
+  - addons/cert-manager.yaml
+  - addons/sealed-secrets.yaml
+  - addons/cloudnative-pg.yaml
+  - addons/plugin-barman-cloud.yaml
+  - addons/keda.yaml

@@ -1,0 +1,37 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - postgres/cluster.yaml
+  - postgres/object-store.yaml
+  - postgres/databases.yaml
+  - postgres/poolers.yaml
+  - postgres/scheduled-backup.yaml
+  - rabbitmq/configmap.yaml
+  - rabbitmq/rbac.yaml
+  - rabbitmq/services.yaml
+  - rabbitmq/statefulset.yaml
+  - redis/gateway-redis.yaml
+  - redis/identity-redis.yaml
+  - redis/catalog-redis.yaml
+  - redis/inventory-redis.yaml
+  - redis/launch-redis.yaml
+  - redis/order-redis.yaml
+  - redis/fulfillment-redis.yaml
+  - redis/notification-redis.yaml
+  - secrets/pg-role-identity.yaml
+  - secrets/pg-role-catalog.yaml
+  - secrets/pg-role-inventory.yaml
+  - secrets/pg-role-inventory-app.yaml
+  - secrets/pg-role-launch.yaml
+  - secrets/pg-role-order.yaml
+  - secrets/pg-role-payment.yaml
+  - secrets/pg-role-fulfillment.yaml
+  - secrets/pg-role-notification.yaml
+  - secrets/rabbitmq-definitions.yaml
+  - secrets/rabbitmq-erlang-cookie.yaml
+  - secrets/keda-rabbitmq.yaml
+  - secrets/migrate-credentials.yaml
+  - secrets/cnpg-backup-s3.yaml
+  - secrets/ghcr-pull.yaml
+  - secrets/grafana-admin.yaml
+  - network-policies.yaml

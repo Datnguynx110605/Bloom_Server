@@ -1,0 +1,88 @@
+# Mirrors the NetworkPolicy allow rules: gRPC callers and the gateway by mTLS identity.
+apiVersion: policy.linkerd.io/v1alpha1
+kind: AuthorizationPolicy
+metadata:
+  name: gateway-from-ingress-nginx
+  labels:
+    app.kubernetes.io/part-of: bloom
+spec:
+  targetRef: {group: policy.linkerd.io, kind: Server, name: gateway-from-ingress-nginx}
+  requiredAuthenticationRefs:
+    - {group: policy.linkerd.io, kind: NetworkAuthentication, name: ingress-nginx}
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: AuthorizationPolicy
+metadata:
+  name: grpc-to-catalog
+  labels:
+    app.kubernetes.io/part-of: bloom
+spec:
+  targetRef: {group: policy.linkerd.io, kind: Server, name: grpc-to-catalog}
+  requiredAuthenticationRefs:
+    - {group: policy.linkerd.io, kind: MeshTLSAuthentication, name: grpc-to-catalog}
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: AuthorizationPolicy
+metadata:
+  name: grpc-to-inventory
+  labels:
+    app.kubernetes.io/part-of: bloom
+spec:
+  targetRef: {group: policy.linkerd.io, kind: Server, name: grpc-to-inventory}
+  requiredAuthenticationRefs:
+    - {group: policy.linkerd.io, kind: MeshTLSAuthentication, name: grpc-to-inventory}
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: AuthorizationPolicy
+metadata:
+  name: grpc-to-launch
+  labels:
+    app.kubernetes.io/part-of: bloom
+spec:
+  targetRef: {group: policy.linkerd.io, kind: Server, name: grpc-to-launch}
+  requiredAuthenticationRefs:
+    - {group: policy.linkerd.io, kind: MeshTLSAuthentication, name: grpc-to-launch}
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: AuthorizationPolicy
+metadata:
+  name: grpc-to-payment
+  labels:
+    app.kubernetes.io/part-of: bloom
+spec:
+  targetRef: {group: policy.linkerd.io, kind: Server, name: grpc-to-payment}
+  requiredAuthenticationRefs:
+    - {group: policy.linkerd.io, kind: MeshTLSAuthentication, name: grpc-to-payment}
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: AuthorizationPolicy
+metadata:
+  name: grpc-to-fulfillment
+  labels:
+    app.kubernetes.io/part-of: bloom
+spec:
+  targetRef: {group: policy.linkerd.io, kind: Server, name: grpc-to-fulfillment}
+  requiredAuthenticationRefs:
+    - {group: policy.linkerd.io, kind: MeshTLSAuthentication, name: grpc-to-fulfillment}
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: AuthorizationPolicy
+metadata:
+  name: grpc-to-order
+  labels:
+    app.kubernetes.io/part-of: bloom
+spec:
+  targetRef: {group: policy.linkerd.io, kind: Server, name: grpc-to-order}
+  requiredAuthenticationRefs:
+    - {group: policy.linkerd.io, kind: MeshTLSAuthentication, name: grpc-to-order}
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: AuthorizationPolicy
+metadata:
+  name: services-from-gateway
+  labels:
+    app.kubernetes.io/part-of: bloom
+spec:
+  targetRef: {group: policy.linkerd.io, kind: Server, name: services-from-gateway}
+  requiredAuthenticationRefs:
+    - {group: policy.linkerd.io, kind: MeshTLSAuthentication, name: services-from-gateway}

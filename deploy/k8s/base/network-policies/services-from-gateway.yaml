@@ -1,0 +1,19 @@
+# On `single` (no Linkerd) the NetworkPolicies are the service-trust boundary (spec 6.7, HLD-ADR-011).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: services-from-gateway
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: api
+    matchExpressions:
+      - {key: app.kubernetes.io/name, operator: In, values: [identity, catalog, inventory, launch, order, payment, fulfillment, notification]}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gateway
+      ports:
+        - {protocol: TCP, port: 8080}
