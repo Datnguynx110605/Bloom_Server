@@ -83,10 +83,13 @@ jobs:
         run: |
           set -euo pipefail
           owner="${GITHUB_REPOSITORY_OWNER,,}"
+          # mode=max exports the build-stage layers, where the restored packages are.
           for svc in $SERVICES; do # one at a time: nine .NET publishes in parallel would not fit the runner
             name="${svc^}"
             docker buildx build --platform linux/amd64 --file deploy/docker/Dockerfile --target app \
               --build-arg "PROJECT=src/$name/Bloom.$name" --build-arg "ASSEMBLY=Bloom.$name" \
+              --cache-from "type=registry,ref=ghcr.io/$owner/bloom-$svc:buildcache" \
+              --cache-to "type=registry,ref=ghcr.io/$owner/bloom-$svc:buildcache,mode=max,ignore-error=true" \
               --tag "ghcr.io/$owner/bloom-$svc:$HEAD_SHA" --push .
           done
 
@@ -96,6 +99,8 @@ jobs:
           set -euo pipefail
           owner="${GITHUB_REPOSITORY_OWNER,,}"
           docker buildx build --platform linux/amd64 --file deploy/docker/Dockerfile --target migrate \
+            --cache-from "type=registry,ref=ghcr.io/$owner/bloom-migrate:buildcache" \
+            --cache-to "type=registry,ref=ghcr.io/$owner/bloom-migrate:buildcache,mode=max,ignore-error=true" \
             --tag "ghcr.io/$owner/bloom-migrate:$HEAD_SHA" --push .
           # A Job's pod template is immutable, so the previous Job goes first.
           kubectl -n bloom delete job migrate --ignore-not-found
