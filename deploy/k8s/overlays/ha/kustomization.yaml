@@ -1,11 +1,18 @@
+# ha = HLD 9.5 as approved (spec 6.8): RabbitMQ 3 nodes, CNPG primary + replica, Redis replica + Sentinel for gateway and launch,
+# HPA on gateway and launch API, Linkerd mTLS with allow rules. Never trimmed to fit: raise the instance size instead.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: bloom
 resources:
   - ../../base
+  - redis-sentinel.yaml
+  - hpa.yaml
+  - linkerd
 configMapGenerator:
   - name: site
     envs: [site.env]
+  - name: redis-ha-scripts
+    files: [redis-start.sh, sentinel-start.sh]
 generatorOptions:
   disableNameSuffixHash: true
 replacements:
@@ -13,3 +20,87 @@ replacements:
     targets:
       - select: {kind: Ingress, name: gateway}
         fieldPaths: [spec.rules.0.host, spec.tls.0.hosts.0]
+patches:
+  # Data tier. Pooler instances stay 1: each instance opens its own default_pool_size server connections, and the
+  # per-service budgets (HLD-ADR-004) already use 170 of max_connections 200 - 20.
+  - target: {kind: Cluster, name: bloom-pg}
+    patch: |-
+      - {op: replace, path: /spec/instances, value: 2}
+  - target: {kind: StatefulSet, name: rabbitmq}
+    patch: |-
+      - {op: replace, path: /spec/replicas, value: 3}
+      - op: add
+        path: /spec/template/spec/affinity
+        value:
+          podAntiAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              - topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: {app.kubernetes.io/name: rabbitmq}
+  - path: redis-gateway.yaml
+  - path: redis-launch.yaml
+  # Sentinel-aware connection string; explicit env wins over the envFrom Secret. StackExchange.Redis resolves the primary through Sentinel when serviceName is set.
+  - target: {kind: Deployment, name: ^gateway-(api|worker)$}
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: Gateway__Redis, value: "gateway-redis-sentinel:26379,serviceName=gateway-redis"}
+  - target: {kind: Deployment, name: ^launch-(api|worker)$}
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: Launch__Redis, value: "launch-redis-sentinel:26379,serviceName=launch-redis"}
+  # HPA-managed API: no spec.replicas (a deploy would reset the HPA's choice); replicas spread over nodes where possible (max 6 > 3 nodes, so preferred).
+  - target: {kind: Deployment, name: gateway-api}
+    patch: |-
+      - {op: remove, path: /spec/replicas}
+      - op: add
+        path: /spec/template/spec/affinity
+        value:
+          podAntiAffinity:
+            preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                podAffinityTerm:
+                  topologyKey: kubernetes.io/hostname
+                  labelSelector:
+                    matchLabels: {app.kubernetes.io/name: gateway, app.kubernetes.io/component: api}
+  - target: {kind: Deployment, name: launch-api}
+    patch: |-
+      - {op: remove, path: /spec/replicas}
+      - op: add
+        path: /spec/template/spec/affinity
+        value:
+          podAntiAffinity:
+            preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                podAffinityTerm:
+                  topologyKey: kubernetes.io/hostname
+                  labelSelector:
+                    matchLabels: {app.kubernetes.io/name: launch, app.kubernetes.io/component: api}
+  # Linkerd (HLD-ADR-011): the namespace injects every pod; only the service pods stay meshed. The data tier and observability speak
+  # Postgres/Redis/AMQP/OTLP and are guarded by NetworkPolicies, so they opt out and save a sidecar each.
+  - target: {kind: Namespace, name: bloom}
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value: {linkerd.io/inject: enabled}
+  - target: {kind: StatefulSet}
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/annotations
+        value: {linkerd.io/inject: disabled}
+  - target: {kind: Deployment, name: ^(grafana|otel-collector)$}
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/annotations
+        value: {linkerd.io/inject: disabled}
+  - target: {kind: Cluster, name: bloom-pg}
+    patch: |-
+      - op: add
+        path: /spec/inheritedMetadata
+        value: {annotations: {linkerd.io/inject: disabled}}
+  - target: {kind: Pooler}
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/annotations
+        value: {linkerd.io/inject: disabled}

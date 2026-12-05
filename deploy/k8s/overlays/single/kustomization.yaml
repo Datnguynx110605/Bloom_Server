@@ -1,3 +1,5 @@
+# single (spec 6.7): the base is already one replica everywhere with small requests/limits, so this overlay only drops what a
+# one-node setup has no use for (KEDA ScaledObjects) and shortens observability retention. No Linkerd: NetworkPolicies are the trust boundary.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: bloom
@@ -13,3 +15,18 @@ replacements:
     targets:
       - select: {kind: Ingress, name: gateway}
         fieldPaths: [spec.rules.0.host, spec.tls.0.hosts.0]
+patches:
+  - target: {kind: ScaledObject}
+    patch: |-
+      $patch: delete
+      apiVersion: keda.sh/v1alpha1
+      kind: ScaledObject
+      metadata:
+        name: any
+  - target: {kind: StatefulSet, name: prometheus}
+    patch: |-
+      - {op: replace, path: /spec/template/spec/containers/0/args/2, value: --storage.tsdb.retention.time=3d}
+  # Loki and Tempo take retention from one config text each, so the whole config is repeated here; test_manifest_assertions.py
+  # keeps these copies identical to base apart from the retention line.
+  - path: loki-config.yaml
+  - path: tempo-config.yaml

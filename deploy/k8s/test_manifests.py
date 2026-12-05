@@ -181,9 +181,9 @@ def assert_pooler_budgets(docs, profile):
         want = POOL_BUDGET.get(s, 15)
         assert params.get("default_pool_size") == str(want), f"pg-pooler-{s}: default_pool_size {params.get('default_pool_size')!r}, want {str(want)!r}"
         assert params.get("max_prepared_statements") == "100", f"pg-pooler-{s}: max_prepared_statements {params.get('max_prepared_statements')!r}"
-        total += want
+        total += want * spec.get("instances", 1)  # every Pooler instance opens its own default_pool_size server connections
     limit = int(_cluster(docs)["spec"]["postgresql"]["parameters"]["max_connections"])
-    assert total <= limit - 20, f"pool budgets sum {total} > max_connections {limit} - 20"
+    assert total <= limit - 20, f"pool budgets (pool size x instances) sum {total} > max_connections {limit} - 20"
 
 
 def assert_app_pool_matches_pooler(docs, profile):
@@ -330,6 +330,198 @@ def assert_scaledobjects(docs, profile):
                 assert t.get("authenticationRef", {}).get("name") == "keda-rabbitmq", f"{where}: trigger {t['metadata'].get('queueName')} lacks authenticationRef keda-rabbitmq"
 
 
+def _annotations(doc) -> dict:
+    return doc["metadata"].get("annotations", {})
+
+
+def _pod_annotations(doc) -> dict:
+    return doc["spec"]["template"].get("metadata", {}).get("annotations", {})
+
+
+def assert_single_trims(docs, profile):
+    """Spec 6.7: one replica everywhere, no autoscalers, no Linkerd."""
+    if profile != "single":
+        return
+    for kind in ("HorizontalPodAutoscaler", "ScaledObject"):
+        assert not by_kind(docs, kind), f"single renders {kind}: {[meta_name(d) for d in by_kind(docs, kind)]}"
+    assert "linkerd.io" not in json.dumps(docs), "single carries a Linkerd annotation or policy resource"
+    for kind in ("Deployment", "StatefulSet"):
+        for d in by_kind(docs, kind):
+            assert d["spec"].get("replicas", 1) == 1, f"{kind}/{meta_name(d)}: replicas {d['spec']['replicas']}, want 1"
+    assert _cluster(docs)["spec"]["instances"] == 1, "single: CNPG instances must be 1"
+    for p in by_kind(docs, "Pooler"):
+        assert p["spec"].get("instances", 1) == 1, f"Pooler/{meta_name(p)}: instances must be 1"
+
+
+RETENTION = {"single": ("3d", "72h", "24h"), "ha": ("15d", "7d", "72h")}  # Prometheus, Loki, Tempo
+
+
+def assert_retention(docs, profile):
+    (prom,) = [d for d in by_kind(docs, "StatefulSet") if meta_name(d) == "prometheus"]
+    maps = {meta_name(c): c.get("data", {}) for c in by_kind(docs, "ConfigMap")}
+    got = (
+        [a.split("=", 1)[1] for a in containers(prom)[0].get("args", []) if a.startswith("--storage.tsdb.retention.time=")],
+        re.findall(r"^\s*retention_period: (\S+)$", maps["loki-config"]["loki.yaml"], re.M),
+        re.findall(r"^\s*block_retention: (\S+)$", maps["tempo-config"]["tempo.yaml"], re.M),
+    )
+    assert got == tuple([v] for v in RETENTION[profile]), f"{profile}: retention (prometheus, loki, tempo) is {got}, want {RETENTION[profile]}"
+
+
+def _mib(q) -> float:
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)(Ki|Mi|Gi)?", str(q))
+    assert m, f"unsupported quantity {q!r}"
+    return float(m[1]) * {"Ki": 1 / 1024, None: 1 / 1048576, "Mi": 1, "Gi": 1024}[m[2]]
+
+
+# (requests, limits) caps in GiB, spec 6.7 / 6.8. Linkerd sidecars and cluster add-ons are not in the render.
+MEMORY_GIB = {"single": (12, 14), "ha": (17, None)}
+
+
+def _pod_memory(docs) -> tuple[float, float]:
+    """Sum of memory (requests, limits) in MiB over every pod the render creates. An HPA-managed Deployment counts at its minReplicas."""
+    hpa_min = {h["spec"]["scaleTargetRef"]["name"]: h["spec"].get("minReplicas", 1) for h in by_kind(docs, "HorizontalPodAutoscaler")}
+    req = lim = 0.0
+
+    def add(count, cs):
+        nonlocal req, lim
+        req += count * sum(_mib(c["resources"]["requests"]["memory"]) for c in cs)
+        lim += count * sum(_mib(c["resources"]["limits"]["memory"]) for c in cs)
+
+    for kind in ("Deployment", "StatefulSet"):
+        for d in by_kind(docs, kind):
+            add(d["spec"].get("replicas", hpa_min.get(meta_name(d), 1)), pod_spec(d)["containers"])
+    for d in by_kind(docs, "Cluster"):
+        add(d["spec"]["instances"], [{"resources": d["spec"]["resources"]}])
+    for d in by_kind(docs, "Pooler"):
+        add(d["spec"].get("instances", 1), d["spec"]["template"]["spec"]["containers"])
+    return req, lim
+
+
+def assert_memory_budget(docs, profile):
+    req, lim = _pod_memory(docs)
+    max_req, max_lim = MEMORY_GIB[profile]
+    assert req <= max_req * 1024, f"{profile}: memory requests {req / 1024:.2f} GiB > {max_req} GiB"
+    assert max_lim is None or lim <= max_lim * 1024, f"{profile}: memory limits {lim / 1024:.2f} GiB > {max_lim} GiB"
+
+
+SENTINEL_ENV = {"gateway": "Gateway__Redis", "launch": "Launch__Redis"}
+
+
+def assert_sentinel_env(docs, profile):
+    """ha: the four gateway/launch Deployments reach Redis through Sentinel; no other workload overrides a __Redis setting. single: none."""
+    for d in by_kind(docs, "Deployment"):
+        svc = d["metadata"].get("labels", {}).get(NAME)
+        for c in containers(d):
+            redis = {e["name"]: e.get("value") for e in c.get("env", []) if e["name"].endswith("__Redis")}
+            want = {SENTINEL_ENV[svc]: f"{svc}-redis-sentinel:26379,serviceName={svc}-redis"} if profile == "ha" and svc in SENTINEL_ENV else {}
+            assert redis == want, f"Deployment/{meta_name(d)}: __Redis env {redis}, want {want}"
+
+
+def _sentinel_policy_ok(docs, svc) -> bool:
+    labels = {NAME: f"{svc}-redis-sentinel"}
+    for p in by_kind(docs, "NetworkPolicy"):
+        for rule in p["spec"].get("ingress", []):
+            if _selects(p["spec"]["podSelector"], labels) and [x.get("port") for x in rule.get("ports", [])] == [26379]:
+                srcs = [f["podSelector"]["matchLabels"][NAME] for f in rule.get("from", []) if set(f) == {"podSelector"}]
+                if sorted(srcs) == sorted([svc, f"{svc}-redis-sentinel"]) and len(srcs) == len(rule["from"]):
+                    return True
+    return False
+
+
+def assert_ha_topology(docs, profile):
+    """HLD 9.5 as approved (spec 6.8). Profile ha only."""
+    if profile != "ha":
+        return
+    sets = {meta_name(d): d for d in by_kind(docs, "StatefulSet")}
+    assert _cluster(docs)["spec"]["instances"] == 2, "ha: CNPG instances must be 2 (primary + 1 replica)"
+    assert sets["rabbitmq"]["spec"]["replicas"] == 3, "ha: rabbitmq replicas must be 3"
+    required = pod_spec(sets["rabbitmq"]).get("affinity", {}).get("podAntiAffinity", {}).get("requiredDuringSchedulingIgnoredDuringExecution", [])
+    assert any(t.get("topologyKey") == "kubernetes.io/hostname" for t in required), "ha: rabbitmq needs required pod anti-affinity on kubernetes.io/hostname"
+    scripts = [c["data"] for c in by_kind(docs, "ConfigMap") if meta_name(c) == "redis-ha-scripts"]
+    assert scripts and re.search(r"sentinel monitor \S+ \S+ 6379 2$", scripts[0].get("sentinel-start.sh", ""), re.M), "ha: sentinel script must monitor with quorum 2"
+    svcs = {meta_name(s) for s in by_kind(docs, "Service")}
+    for svc in ("gateway", "launch"):
+        assert sets[f"{svc}-redis"]["spec"]["replicas"] == 2, f"ha: {svc}-redis replicas must be 2 (primary + replica)"
+        assert sets[f"{svc}-redis"]["spec"]["serviceName"] in svcs, f"ha: {svc}-redis serviceName names no Service (per-pod DNS needs a headless one)"
+        assert sets[f"{svc}-redis-sentinel"]["spec"]["replicas"] == 3, f"ha: {svc}-redis-sentinel replicas must be 3"
+        assert f"{svc}-redis-sentinel" in svcs, f"ha: Service {svc}-redis-sentinel missing"
+        assert _sentinel_policy_ok(docs, svc), f"ha: no NetworkPolicy admits only {svc} pods and its sentinels to {svc}-redis-sentinel:26379"
+    hpas = {meta_name(h): h for h in by_kind(docs, "HorizontalPodAutoscaler")}
+    assert set(hpas) == {"gateway-api", "launch-api"}, f"ha: HPAs {sorted(hpas)}, want gateway-api and launch-api"
+    for name, h in hpas.items():
+        s = h["spec"]
+        cpu = [m["resource"]["target"] for m in s.get("metrics", []) if m.get("type") == "Resource" and m["resource"]["name"] == "cpu"]
+        assert s["scaleTargetRef"] == {"apiVersion": "apps/v1", "kind": "Deployment", "name": name}, f"HPA {name}: wrong scaleTargetRef"
+        assert (s["minReplicas"], s["maxReplicas"]) == (2, 6), f"HPA {name}: min/max {s['minReplicas']}/{s['maxReplicas']}, want 2/6"
+        assert cpu == [{"type": "Utilization", "averageUtilization": 70}], f"HPA {name}: want CPU 70% utilization, got {cpu}"
+        dep = deployments(docs)[name]
+        assert "replicas" not in dep["spec"], f"Deployment/{name}: spec.replicas must be omitted (the HPA owns it; a deploy would reset it)"
+        anti = pod_spec(dep).get("affinity", {}).get("podAntiAffinity", {}).get("preferredDuringSchedulingIgnoredDuringExecution", [])
+        assert any(t["podAffinityTerm"].get("topologyKey") == "kubernetes.io/hostname" for t in anti), f"Deployment/{name}: needs pod anti-affinity on kubernetes.io/hostname"
+    (ns,) = by_kind(docs, "Namespace")
+    assert _annotations(ns).get("linkerd.io/inject") == "enabled", "ha: namespace bloom must carry linkerd.io/inject: enabled"
+
+
+MESH_DOMAIN = "bloom.serviceaccount.identity.linkerd.cluster.local"
+
+
+def _service_policies(docs) -> list[dict]:
+    """NetworkPolicies that target service API pods: the ones Linkerd's allow rules must mirror."""
+    return [p for p in by_kind(docs, "NetworkPolicy") if p["spec"]["podSelector"].get("matchLabels", {}).get(COMPONENT) == "api"]
+
+
+def assert_linkerd_policies(docs, profile):
+    """ha: one Server per service-pod NetworkPolicy, an AuthorizationPolicy on it, and identities equal to the policy's pod sources."""
+    if profile != "ha":
+        return
+    servers = {meta_name(s): s for s in by_kind(docs, "Server")}
+    authz = {a["spec"]["targetRef"]["name"]: a for a in by_kind(docs, "AuthorizationPolicy") if a["spec"]["targetRef"].get("kind") == "Server"}
+    tls = {meta_name(m): m for m in by_kind(docs, "MeshTLSAuthentication")}
+    net = {meta_name(n) for n in by_kind(docs, "NetworkAuthentication")}
+    policies = _service_policies(docs)
+    assert policies, "ha: no NetworkPolicy targets service API pods"
+    assert len(servers) == len(policies), f"ha: {len(servers)} Servers for {len(policies)} NetworkPolicy targets"
+    for p in policies:
+        name = meta_name(p)
+        (rule,) = p["spec"]["ingress"]
+        (port,) = [x["port"] for x in rule["ports"]]
+        assert name in servers, f"ha: no Server {name} for NetworkPolicy {name}"
+        server = servers[name]["spec"]
+        assert server["podSelector"] == p["spec"]["podSelector"] and server["port"] == port, f"Server {name}: selector/port differ from NetworkPolicy {name}"
+        assert name in authz, f"ha: no AuthorizationPolicy targets Server {name}"
+        refs = authz[name]["spec"]["requiredAuthenticationRefs"]
+        pods = [f["podSelector"]["matchLabels"][NAME] for f in rule["from"] if "podSelector" in f]
+        if pods:
+            assert [r["kind"] for r in refs] == ["MeshTLSAuthentication"] and refs[0]["name"] in tls, f"AuthorizationPolicy {name}: want one existing MeshTLSAuthentication, got {refs}"
+            ids = set(tls[refs[0]["name"]]["spec"]["identities"])
+            assert ids == {f"{s}.{MESH_DOMAIN}" for s in pods}, f"MeshTLSAuthentication {refs[0]['name']}: identities {sorted(ids)} differ from NetworkPolicy {name} sources {sorted(pods)}"
+        else:  # a source outside the mesh (ingress-nginx): only an address match is possible; the NetworkPolicy still pins the namespace
+            assert [r["kind"] for r in refs] == ["NetworkAuthentication"] and refs[0]["name"] in net, f"AuthorizationPolicy {name}: want an existing NetworkAuthentication, got {refs}"
+
+
+def assert_linkerd_scope(docs, profile):
+    """ha: the mesh covers the service pods only (HLD-ADR-011); data tier and observability opt out of namespace-wide injection."""
+    if profile != "ha":
+        return
+    for kind in ("Deployment", "StatefulSet"):
+        for d in by_kind(docs, kind):
+            service = d["spec"]["template"]["metadata"]["labels"].get(COMPONENT) in ("api", "worker")
+            got, want = _pod_annotations(d).get("linkerd.io/inject"), (None if service else "disabled")
+            assert got == want, f"{kind}/{meta_name(d)}: linkerd.io/inject {got!r}, want {want!r}"
+    for d in by_kind(docs, "Cluster"):
+        got = d["spec"].get("inheritedMetadata", {}).get("annotations", {}).get("linkerd.io/inject")
+        assert got == "disabled", f"Cluster/{meta_name(d)}: inheritedMetadata linkerd.io/inject {got!r}, want 'disabled'"
+    for d in by_kind(docs, "Pooler"):
+        got = d["spec"]["template"]["metadata"].get("annotations", {}).get("linkerd.io/inject")
+        assert got == "disabled", f"Pooler/{meta_name(d)}: template linkerd.io/inject {got!r}, want 'disabled'"
+
+
+def assert_migrate_unmeshed(docs, profile):
+    """The Job runs in the injected namespace on ha: a Linkerd sidecar would keep it from completing."""
+    (job,) = [j for j in by_kind(docs, "Job") if meta_name(j) == "migrate"]
+    assert _pod_annotations(job).get("linkerd.io/inject") == "disabled", "Job migrate: pod template needs linkerd.io/inject: disabled"
+
+
 ASSERTIONS = [
     assert_each_service_has_api_and_worker,
     assert_env_from_own_secret_only,
@@ -347,9 +539,16 @@ ASSERTIONS = [
     assert_pooler_policies_use_operator_labels,
     assert_observability_present,
     assert_scaledobjects,
+    assert_single_trims,
+    assert_retention,
+    assert_memory_budget,
+    assert_sentinel_env,
+    assert_ha_topology,
+    assert_linkerd_policies,
+    assert_linkerd_scope,
 ]
 # The migrate/ render is its own kustomization (a Job's pod template is immutable), run as profile "migrate".
-MIGRATE_ASSERTIONS = [assert_migrate_direct, assert_resources_set, assert_namespace_bloom]
+MIGRATE_ASSERTIONS = [assert_migrate_direct, assert_migrate_unmeshed, assert_resources_set, assert_namespace_bloom]
 
 
 def main(profile, path) -> int:

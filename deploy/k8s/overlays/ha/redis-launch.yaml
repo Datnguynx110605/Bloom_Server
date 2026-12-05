@@ -1,0 +1,28 @@
+# ha: primary + replica (HLD 9.5), kept on different nodes. redis-start.sh decides primary or replica at every start; the AOF args stay from base.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: launch-redis
+spec:
+  serviceName: launch-redis-nodes
+  replicas: 2
+  template:
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: launch-redis
+      containers:
+        - name: redis
+          command: [sh, /scripts/redis-start.sh]
+          env:
+            - name: POD_IP
+              valueFrom: {fieldRef: {fieldPath: status.podIP}}
+          volumeMounts:
+            - {name: scripts, mountPath: /scripts, readOnly: true}
+      volumes:
+        - name: scripts
+          configMap: {name: redis-ha-scripts}

@@ -1,0 +1,85 @@
+# Identities are the callers' ServiceAccounts. ingress-nginx is not meshed, so its rule can only be an address match;
+# the NetworkPolicy gateway-from-ingress-nginx still pins the source namespace. Mesh ingress-nginx and use a MeshTLSAuthentication to tighten.
+apiVersion: policy.linkerd.io/v1alpha1
+kind: MeshTLSAuthentication
+metadata:
+  name: grpc-to-catalog
+  labels:
+    app.kubernetes.io/part-of: bloom
+spec:
+  identities:
+    - order.bloom.serviceaccount.identity.linkerd.cluster.local
+    - launch.bloom.serviceaccount.identity.linkerd.cluster.local
+    - inventory.bloom.serviceaccount.identity.linkerd.cluster.local
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: MeshTLSAuthentication
+metadata:
+  name: grpc-to-inventory
+  labels:
+    app.kubernetes.io/part-of: bloom
+spec:
+  identities:
+    - order.bloom.serviceaccount.identity.linkerd.cluster.local
+    - fulfillment.bloom.serviceaccount.identity.linkerd.cluster.local
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: MeshTLSAuthentication
+metadata:
+  name: grpc-to-launch
+  labels:
+    app.kubernetes.io/part-of: bloom
+spec:
+  identities:
+    - order.bloom.serviceaccount.identity.linkerd.cluster.local
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: MeshTLSAuthentication
+metadata:
+  name: grpc-to-payment
+  labels:
+    app.kubernetes.io/part-of: bloom
+spec:
+  identities:
+    - order.bloom.serviceaccount.identity.linkerd.cluster.local
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: MeshTLSAuthentication
+metadata:
+  name: grpc-to-fulfillment
+  labels:
+    app.kubernetes.io/part-of: bloom
+spec:
+  identities:
+    - order.bloom.serviceaccount.identity.linkerd.cluster.local
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: MeshTLSAuthentication
+metadata:
+  name: grpc-to-order
+  labels:
+    app.kubernetes.io/part-of: bloom
+spec:
+  identities:
+    - identity.bloom.serviceaccount.identity.linkerd.cluster.local
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: MeshTLSAuthentication
+metadata:
+  name: services-from-gateway
+  labels:
+    app.kubernetes.io/part-of: bloom
+spec:
+  identities:
+    - gateway.bloom.serviceaccount.identity.linkerd.cluster.local
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: NetworkAuthentication
+metadata:
+  name: ingress-nginx
+  labels:
+    app.kubernetes.io/part-of: bloom
+spec:
+  networks:
+    - cidr: 0.0.0.0/0
+    - cidr: ::/0

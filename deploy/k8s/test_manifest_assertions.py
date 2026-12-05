@@ -170,6 +170,7 @@ class DataTier(unittest.TestCase):
             "app pool differs from pooler": (set_("Pooler", "pg-pooler-catalog", ["spec", "pgbouncer", "parameters", "default_pool_size"], "20"), "assert_app_pool_matches_pooler"),
             "budget over max_connections": (set_("Cluster", "bloom-pg", ["spec", "postgresql", "parameters", "max_connections"], "100"), "assert_pooler_budgets"),
             "pooler missing": (drop("Pooler", "pg-pooler-order"), "assert_pooler_budgets"),
+            "pooler instances multiply the budget": (set_("Pooler", "pg-pooler-launch", ["spec", "instances"], 2), "assert_pooler_budgets"),
             "pooler no resources": (set_("Pooler", "pg-pooler-order", ["spec", "template", "spec", "containers", 0, "resources"], {}), "assert_resources_set"),
             "cluster no resources": (set_("Cluster", "bloom-pg", ["spec", "resources"], {}), "assert_resources_set"),
             "redis for payment": (lambda docs: docs.append({"kind": "StatefulSet", "metadata": {"name": "payment-redis"}, "spec": {"template": {"metadata": {"labels": {}}, "spec": {"containers": []}}}}), "assert_redis_set"),
@@ -255,6 +256,205 @@ class Observability(unittest.TestCase):
 
     def test_scaledobjects_not_asserted_on_single(self):
         tm.assert_scaledobjects([], "single")
+
+
+def res(mem="64Mi", lim="128Mi"):
+    return {"requests": {"cpu": "10m", "memory": mem}, "limits": {"memory": lim}}
+
+
+def workload(kind, name, component, replicas=1, annotations=None, env=None, **spec):
+    labels = {NAME: name.rsplit("-", 1)[0] if component in ("api", "worker") else name, tm.COMPONENT: component}
+    meta = {"labels": labels, **({"annotations": annotations} if annotations else {})}
+    return {"kind": kind, "metadata": {"name": name, "labels": labels}, "spec": {
+        **({"replicas": replicas} if replicas is not None else {}),
+        "template": {"metadata": meta, "spec": {"containers": [{"name": "c", "resources": res(), "env": env or []}], **spec}}}}
+
+
+OFF = {"linkerd.io/inject": "disabled"}
+ANTI = {"podAntiAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": [{"podAffinityTerm": {"topologyKey": "kubernetes.io/hostname"}}]}}
+REQUIRED_ANTI = {"podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [{"topologyKey": "kubernetes.io/hostname"}]}}
+MESH = tm.MESH_DOMAIN
+
+
+def common_docs(single):
+    """Docs shared by both profiles: retention config, Prometheus, a service Deployment, the data tier."""
+    off = None if single else OFF
+    prom_args = ["--config.file=x", "--storage.path=/p", "--storage.tsdb.retention.time=" + ("3d" if single else "15d")]
+    prom = workload("StatefulSet", "prometheus", "observability", annotations=off)
+    prom["spec"]["template"]["spec"]["containers"][0]["args"] = prom_args
+    return [
+        prom,
+        {"kind": "ConfigMap", "metadata": {"name": "loki-config"}, "data": {"loki.yaml": "limits_config:\n  retention_period: " + ("72h" if single else "7d") + "\n"}},
+        {"kind": "ConfigMap", "metadata": {"name": "tempo-config"}, "data": {"tempo.yaml": "compactor:\n  compaction:\n    block_retention: " + ("24h" if single else "72h") + "\n"}},
+        workload("Deployment", "order-api", "api"), workload("Deployment", "order-worker", "worker"),
+        {"kind": "Cluster", "metadata": {"name": "bloom-pg"}, "spec": {"instances": 1 if single else 2, "resources": res("1Gi", "1536Mi"),
+            **({} if single else {"inheritedMetadata": {"annotations": OFF}})}},
+        {"kind": "Pooler", "metadata": {"name": "pg-pooler-order"}, "spec": {"template": {"metadata": {**({} if single else {"annotations": OFF})}, "spec": {"containers": [{"name": "pgbouncer", "resources": res()}]}}}},
+    ]
+
+
+def single_docs():
+    return common_docs(True) + [workload("StatefulSet", "rabbitmq", "broker")]
+
+
+def ha_docs():
+    docs = common_docs(False)
+    docs += [{"kind": "Namespace", "metadata": {"name": "bloom", "annotations": {"linkerd.io/inject": "enabled"}}},
+             workload("StatefulSet", "rabbitmq", "broker", 3, OFF, affinity=REQUIRED_ANTI)]
+    for svc in ("gateway", "launch"):
+        redis = f"{svc}-redis"
+        env = [{"name": f"{svc.capitalize()}__Redis", "value": f"{redis}-sentinel:26379,serviceName={redis}"}]
+        docs += [workload("StatefulSet", redis, "redis", 2, OFF), workload("StatefulSet", f"{redis}-sentinel", "redis-sentinel", 3, OFF),
+                 workload("Deployment", f"{svc}-api", "api", None, env=env, affinity=ANTI), workload("Deployment", f"{svc}-worker", "worker", env=env)]
+        docs[-4]["spec"]["serviceName"] = f"{redis}-nodes"
+        docs += [{"kind": "Service", "metadata": {"name": n}} for n in (f"{redis}-nodes", f"{redis}-sentinel")]
+        docs.append({"kind": "HorizontalPodAutoscaler", "metadata": {"name": f"{svc}-api"}, "spec": {
+            "scaleTargetRef": {"apiVersion": "apps/v1", "kind": "Deployment", "name": f"{svc}-api"}, "minReplicas": 2, "maxReplicas": 6,
+            "metrics": [{"type": "Resource", "resource": {"name": "cpu", "target": {"type": "Utilization", "averageUtilization": 70}}}]}})
+        docs.append(policy(f"{redis}-sentinel", f"{redis}-sentinel", [{"from": [pod(svc), pod(f"{redis}-sentinel")], "ports": [{"protocol": "TCP", "port": 26379}]}]))
+    docs.append({"kind": "ConfigMap", "metadata": {"name": "redis-ha-scripts"}, "data": {"sentinel-start.sh": "sentinel monitor $set_name $primary 6379 2\n"}})
+    # Linkerd mirror of two service policies: an in-mesh caller (order -> catalog) and the unmeshed ingress controller.
+    api = {"matchLabels": {NAME: "catalog", tm.COMPONENT: "api"}}
+    ingress = {"matchLabels": {NAME: "gateway", tm.COMPONENT: "api"}}
+    docs += [
+        {"kind": "NetworkPolicy", "metadata": {"name": "grpc-to-catalog"}, "spec": {"podSelector": api, "ingress": [{"from": [pod("order")], "ports": [{"port": 8081}]}]}},
+        {"kind": "NetworkPolicy", "metadata": {"name": "gateway-from-ingress-nginx"}, "spec": {"podSelector": ingress, "ingress": [{"from": [{"namespaceSelector": {}}], "ports": [{"port": 8080}]}]}},
+        {"kind": "Server", "metadata": {"name": "grpc-to-catalog"}, "spec": {"podSelector": api, "port": 8081}},
+        {"kind": "Server", "metadata": {"name": "gateway-from-ingress-nginx"}, "spec": {"podSelector": ingress, "port": 8080}},
+        {"kind": "AuthorizationPolicy", "metadata": {"name": "grpc-to-catalog"}, "spec": {"targetRef": {"kind": "Server", "name": "grpc-to-catalog"},
+            "requiredAuthenticationRefs": [{"kind": "MeshTLSAuthentication", "name": "grpc-to-catalog"}]}},
+        {"kind": "AuthorizationPolicy", "metadata": {"name": "gateway-from-ingress-nginx"}, "spec": {"targetRef": {"kind": "Server", "name": "gateway-from-ingress-nginx"},
+            "requiredAuthenticationRefs": [{"kind": "NetworkAuthentication", "name": "ingress-nginx"}]}},
+        {"kind": "MeshTLSAuthentication", "metadata": {"name": "grpc-to-catalog"}, "spec": {"identities": [f"order.{MESH}"]}},
+        {"kind": "NetworkAuthentication", "metadata": {"name": "ingress-nginx"}, "spec": {"networks": [{"cidr": "0.0.0.0/0"}]}},
+    ]
+    return docs
+
+
+class Overlays(unittest.TestCase):
+    CHECKS = [tm.assert_single_trims, tm.assert_retention, tm.assert_memory_budget, tm.assert_sentinel_env, tm.assert_ha_topology, tm.assert_linkerd_policies, tm.assert_linkerd_scope]
+
+    def failing(self, profile, mutate):
+        docs = copy.deepcopy(single_docs() if profile == "single" else ha_docs())
+        mutate(docs)
+        bad = []
+        for c in self.CHECKS:
+            try:
+                c(docs, profile)
+            except AssertionError:
+                bad.append(c.__name__)
+        return bad
+
+    def test_valid_docs_pass(self):
+        for profile in ("single", "ha"):
+            self.assertEqual(self.failing(profile, lambda d: None), [])
+
+    def test_each_break_trips_its_assertion(self):
+        def get(docs, kind, name):
+            return next(d for d in docs if d["kind"] == kind and d["metadata"]["name"] == name)
+
+        def ctr(docs, name):
+            return get(docs, "Deployment", name)["spec"]["template"]["spec"]["containers"][0]
+
+        def drop(kind, name):
+            return lambda docs: docs.remove(get(docs, kind, name))
+
+        def put(kind, name, path, value):
+            def f(docs):
+                node = get(docs, kind, name)
+                for p in path[:-1]:
+                    node = node[p]
+                node[path[-1]] = value
+            return f
+
+        def add(doc):
+            return lambda docs: docs.append(doc)
+
+        def scale(name, n): return put("StatefulSet", name, ["spec", "replicas"], n)
+        hpa = lambda name: {"kind": "HorizontalPodAutoscaler", "metadata": {"name": name}, "spec": {"scaleTargetRef": {"name": name}, "minReplicas": 1}}
+        pol = ["spec", "ingress", 0, "from", 0]
+        single = {
+            "ScaledObject": (add({"kind": "ScaledObject", "metadata": {"name": "x"}}), "assert_single_trims"),
+            "HPA": (add(hpa("order-api")), "assert_single_trims"),
+            "Linkerd annotation": (put("Deployment", "order-api", ["spec", "template", "metadata", "annotations"], OFF), "assert_single_trims"),
+            "two replicas": (put("Deployment", "order-api", ["spec", "replicas"], 2), "assert_single_trims"),
+            "two CNPG instances": (put("Cluster", "bloom-pg", ["spec", "instances"], 2), "assert_single_trims"),
+            "two pooler instances": (put("Pooler", "pg-pooler-order", ["spec", "instances"], 2), "assert_single_trims"),
+            "long prometheus retention": (put("StatefulSet", "prometheus", ["spec", "template", "spec", "containers", 0, "args", 2], "--storage.tsdb.retention.time=15d"), "assert_retention"),
+            "long loki retention": (put("ConfigMap", "loki-config", ["data", "loki.yaml"], "retention_period: 7d\n"), "assert_retention"),
+            "long tempo retention": (put("ConfigMap", "tempo-config", ["data", "tempo.yaml"], "block_retention: 72h\n"), "assert_retention"),
+            "requests over 12 GiB": (put("Deployment", "order-api", ["spec", "template", "spec", "containers", 0, "resources", "requests", "memory"], "13Gi"), "assert_memory_budget"),
+            "limits over 14 GiB": (put("Deployment", "order-api", ["spec", "template", "spec", "containers", 0, "resources", "limits", "memory"], "15Gi"), "assert_memory_budget"),
+            "sentinel env on single": (lambda d: ctr(d, "order-api").update(env=[{"name": "Order__Redis", "value": "x"}]), "assert_sentinel_env"),
+        }
+        ha = {
+            "one CNPG instance": (put("Cluster", "bloom-pg", ["spec", "instances"], 1), "assert_ha_topology"),
+            "rabbitmq 1": (scale("rabbitmq", 1), "assert_ha_topology"),
+            "rabbitmq without anti-affinity": (put("StatefulSet", "rabbitmq", ["spec", "template", "spec", "affinity"], {}), "assert_ha_topology"),
+            "rabbitmq preferred anti-affinity only": (put("StatefulSet", "rabbitmq", ["spec", "template", "spec", "affinity"], ANTI), "assert_ha_topology"),
+            "gateway-redis without replica": (scale("gateway-redis", 1), "assert_ha_topology"),
+            "launch-redis serviceName names no Service": (put("StatefulSet", "launch-redis", ["spec", "serviceName"], "launch-redis"), "assert_ha_topology"),
+            "two sentinels": (scale("launch-redis-sentinel", 2), "assert_ha_topology"),
+            "sentinel quorum 3": (put("ConfigMap", "redis-ha-scripts", ["data", "sentinel-start.sh"], "sentinel monitor $set_name $primary 6379 3\n"), "assert_ha_topology"),
+            "sentinel open to another service": (put("NetworkPolicy", "gateway-redis-sentinel", pol + ["podSelector", "matchLabels", NAME], "order"), "assert_ha_topology"),
+            "sentinel policy without ports": (put("NetworkPolicy", "launch-redis-sentinel", ["spec", "ingress", 0, "ports"], []), "assert_ha_topology"),
+            "sentinel policy removed": (drop("NetworkPolicy", "launch-redis-sentinel"), "assert_ha_topology"),
+            "HPA removed": (drop("HorizontalPodAutoscaler", "launch-api"), "assert_ha_topology"),
+            "extra HPA": (add(hpa("order-api")), "assert_ha_topology"),
+            "HPA max 8": (put("HorizontalPodAutoscaler", "gateway-api", ["spec", "maxReplicas"], 8), "assert_ha_topology"),
+            "HPA cpu 80": (put("HorizontalPodAutoscaler", "gateway-api", ["spec", "metrics", 0, "resource", "target", "averageUtilization"], 80), "assert_ha_topology"),
+            "HPA-owned Deployment keeps replicas": (put("Deployment", "launch-api", ["spec", "replicas"], 2), "assert_ha_topology"),
+            "API without anti-affinity": (put("Deployment", "gateway-api", ["spec", "template", "spec", "affinity"], {}), "assert_ha_topology"),
+            "namespace not injected": (put("Namespace", "bloom", ["metadata", "annotations"], {}), "assert_ha_topology"),
+            "sentinel env missing on worker": (lambda d: ctr(d, "launch-worker").update(env=[]), "assert_sentinel_env"),
+            "sentinel env wrong master": (lambda d: ctr(d, "gateway-api").update(env=[{"name": "Gateway__Redis", "value": "gateway-redis:6379"}]), "assert_sentinel_env"),
+            "stray __Redis override": (lambda d: ctr(d, "order-api").update(env=[{"name": "Order__Redis", "value": "x"}]), "assert_sentinel_env"),
+            "ha over 17 GiB": (put("Cluster", "bloom-pg", ["spec", "resources", "requests", "memory"], "9Gi"), "assert_memory_budget"),
+            "Server removed": (drop("Server", "grpc-to-catalog"), "assert_linkerd_policies"),
+            "Server wrong port": (put("Server", "grpc-to-catalog", ["spec", "port"], 8080), "assert_linkerd_policies"),
+            "Server wrong selector": (put("Server", "grpc-to-catalog", ["spec", "podSelector"], {"matchLabels": {NAME: "order"}}), "assert_linkerd_policies"),
+            "AuthorizationPolicy removed": (drop("AuthorizationPolicy", "gateway-from-ingress-nginx"), "assert_linkerd_policies"),
+            "identity added beyond the NetworkPolicy": (put("MeshTLSAuthentication", "grpc-to-catalog", ["spec", "identities"], [f"order.{MESH}", f"launch.{MESH}"]), "assert_linkerd_policies"),
+            "identity missing": (put("MeshTLSAuthentication", "grpc-to-catalog", ["spec", "identities"], []), "assert_linkerd_policies"),
+            "identity in the wrong namespace": (put("MeshTLSAuthentication", "grpc-to-catalog", ["spec", "identities"], ["order.other.serviceaccount.identity.linkerd.cluster.local"]), "assert_linkerd_policies"),
+            "NetworkAuthentication removed": (drop("NetworkAuthentication", "ingress-nginx"), "assert_linkerd_policies"),
+            "data tier meshed": (put("StatefulSet", "rabbitmq", ["spec", "template", "metadata", "annotations"], {}), "assert_linkerd_scope"),
+            "observability meshed": (put("StatefulSet", "prometheus", ["spec", "template", "metadata", "annotations"], {}), "assert_linkerd_scope"),
+            "service pod opted out": (put("Deployment", "order-api", ["spec", "template", "metadata", "annotations"], OFF), "assert_linkerd_scope"),
+            "CNPG meshed": (put("Cluster", "bloom-pg", ["spec", "inheritedMetadata"], {}), "assert_linkerd_scope"),
+            "Pooler meshed": (put("Pooler", "pg-pooler-order", ["spec", "template", "metadata"], {}), "assert_linkerd_scope"),
+        }
+        for profile, cases in (("single", single), ("ha", ha)):
+            for label, (mutate, expect) in cases.items():
+                with self.subTest(f"{profile}: {label}"):
+                    self.assertIn(expect, self.failing(profile, mutate))
+
+    def test_profile_dependent_checks_are_inert_elsewhere(self):
+        tm.assert_single_trims(ha_docs(), "ha")
+        for c in (tm.assert_ha_topology, tm.assert_linkerd_policies, tm.assert_linkerd_scope):
+            c(single_docs(), "single")
+
+    def test_migrate_job_must_opt_out_of_injection(self):
+        job = {"kind": "Job", "metadata": {"name": "migrate"}, "spec": {"template": {"metadata": {"annotations": OFF}, "spec": {"containers": []}}}}
+        tm.assert_migrate_unmeshed([job], "migrate")
+        for annotations in ({}, {"linkerd.io/inject": "enabled"}):
+            with self.subTest(annotations), self.assertRaises(AssertionError):
+                tm.assert_migrate_unmeshed([{**job, "spec": {"template": {"metadata": {"annotations": annotations}, "spec": {"containers": []}}}}], "migrate")
+
+
+class SingleConfigCopies(unittest.TestCase):
+    """overlays/single repeats the Loki and Tempo configs to change one retention line; they must not drift from base."""
+
+    @staticmethod
+    def body(path, key):
+        text = path.read_text()
+        config = text.split(f"  {key}: |\n", 1)[1].split("\n---", 1)[0].strip()
+        return re.sub(r"(retention_period|block_retention): \S+", r"\1: X", config)
+
+    def test_copies_equal_base_except_retention(self):
+        for base, key in (("loki", "loki.yaml"), ("tempo", "tempo.yaml")):
+            with self.subTest(base):
+                self.assertEqual(self.body(tm.HERE / f"overlays/single/{base}-config.yaml", key), self.body(tm.HERE / f"base/observability/{base}.yaml", key))
 
 
 if __name__ == "__main__":

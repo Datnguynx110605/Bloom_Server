@@ -10,6 +10,8 @@ spec:
   ttlSecondsAfterFinished: 86400
   template:
     metadata:
+      annotations:
+        linkerd.io/inject: disabled # ha injects the whole namespace; a sidecar never exits, so the Job would not complete
       labels:
         app.kubernetes.io/name: migrate
         app.kubernetes.io/part-of: bloom
