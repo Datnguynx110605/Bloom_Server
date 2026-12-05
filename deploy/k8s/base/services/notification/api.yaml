@@ -1,0 +1,46 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notification-api
+  labels:
+    app.kubernetes.io/name: notification
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: bloom
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: notification
+      app.kubernetes.io/component: api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: notification
+        app.kubernetes.io/component: api
+        app.kubernetes.io/part-of: bloom
+    spec:
+      serviceAccountName: notification
+      imagePullSecrets:
+        - name: ghcr-pull
+      containers:
+        - name: api
+          image: bloom-notification
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: grpc, containerPort: 8081}
+          env:
+            - {name: Notification__Mode, value: api}
+          envFrom:
+            - secretRef: {name: notification-env}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests: {cpu: 100m, memory: 192Mi}
+            limits: {memory: 320Mi}
