@@ -276,6 +276,15 @@ REQUIRED_ANTI = {"podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecu
 MESH = tm.MESH_DOMAIN
 
 
+SENTINEL_SH = """self="$HOSTNAME.$set_name-sentinel-nodes.bloom.svc.cluster.local"
+sentinel resolve-hostnames yes
+sentinel announce-hostnames yes
+sentinel announce-ip $self
+sentinel monitor $set_name $primary 6379 2
+"""
+REDIS_SH = 'exec docker-entrypoint.sh redis-server --replica-announce-ip "$self" "$@"\n'
+
+
 def common_docs(single):
     """Docs shared by both profiles: retention config, Prometheus, a service Deployment, the data tier."""
     off = None if single else OFF
@@ -307,17 +316,18 @@ def ha_docs():
         docs += [workload("StatefulSet", redis, "redis", 2, OFF), workload("StatefulSet", f"{redis}-sentinel", "redis-sentinel", 3, OFF),
                  workload("Deployment", f"{svc}-api", "api", None, env=env, affinity=ANTI), workload("Deployment", f"{svc}-worker", "worker", env=env)]
         docs[-4]["spec"]["serviceName"] = f"{redis}-nodes"
-        docs += [{"kind": "Service", "metadata": {"name": n}} for n in (f"{redis}-nodes", f"{redis}-sentinel")]
+        docs[-3]["spec"]["serviceName"] = f"{redis}-sentinel-nodes"
+        docs += [{"kind": "Service", "metadata": {"name": n}} for n in (f"{redis}-nodes", f"{redis}-sentinel", f"{redis}-sentinel-nodes")]
         docs.append({"kind": "HorizontalPodAutoscaler", "metadata": {"name": f"{svc}-api"}, "spec": {
             "scaleTargetRef": {"apiVersion": "apps/v1", "kind": "Deployment", "name": f"{svc}-api"}, "minReplicas": 2, "maxReplicas": 6,
             "metrics": [{"type": "Resource", "resource": {"name": "cpu", "target": {"type": "Utilization", "averageUtilization": 70}}}]}})
-        docs.append(policy(f"{redis}-sentinel", f"{redis}-sentinel", [{"from": [pod(svc), pod(f"{redis}-sentinel")], "ports": [{"protocol": "TCP", "port": 26379}]}]))
-    docs.append({"kind": "ConfigMap", "metadata": {"name": "redis-ha-scripts"}, "data": {"sentinel-start.sh": "sentinel monitor $set_name $primary 6379 2\n"}})
+        docs.append(policy(f"{redis}-sentinel", f"{redis}-sentinel", [{"from": [pod(svc), pod(f"{redis}-sentinel"), pod(redis)], "ports": [{"protocol": "TCP", "port": 26379}]}]))
+    docs.append({"kind": "ConfigMap", "metadata": {"name": "redis-ha-scripts"}, "data": {"sentinel-start.sh": SENTINEL_SH, "redis-start.sh": REDIS_SH}})
     # Linkerd mirror of two service policies: an in-mesh caller (order -> catalog) and the unmeshed ingress controller.
     api = {"matchLabels": {NAME: "catalog", tm.COMPONENT: "api"}}
     ingress = {"matchLabels": {NAME: "gateway", tm.COMPONENT: "api"}}
     docs += [
-        {"kind": "NetworkPolicy", "metadata": {"name": "grpc-to-catalog"}, "spec": {"podSelector": api, "ingress": [{"from": [pod("order")], "ports": [{"port": 8081}]}]}},
+        {"kind": "NetworkPolicy", "metadata": {"name": "grpc-to-catalog"}, "spec": {"podSelector": api, "ingress": [{"from": [pod("order")], "ports": [{"protocol": "TCP", "port": 8081}, {"protocol": "TCP", "port": 4143}]}]}},
         {"kind": "NetworkPolicy", "metadata": {"name": "gateway-from-ingress-nginx"}, "spec": {"podSelector": ingress, "ingress": [{"from": [{"namespaceSelector": {}}], "ports": [{"port": 8080}]}]}},
         {"kind": "Server", "metadata": {"name": "grpc-to-catalog"}, "spec": {"podSelector": api, "port": 8081}},
         {"kind": "Server", "metadata": {"name": "gateway-from-ingress-nginx"}, "spec": {"podSelector": ingress, "port": 8080}},
@@ -332,7 +342,7 @@ def ha_docs():
 
 
 class Overlays(unittest.TestCase):
-    CHECKS = [tm.assert_single_trims, tm.assert_retention, tm.assert_memory_budget, tm.assert_sentinel_env, tm.assert_ha_topology, tm.assert_linkerd_policies, tm.assert_linkerd_scope]
+    CHECKS = [tm.assert_single_trims, tm.assert_retention, tm.assert_memory_budget, tm.assert_sentinel_env, tm.assert_ha_topology, tm.assert_linkerd_policies, tm.assert_linkerd_inbound_port, tm.assert_linkerd_scope]
 
     def failing(self, profile, mutate):
         docs = copy.deepcopy(single_docs() if profile == "single" else ha_docs())
@@ -395,7 +405,16 @@ class Overlays(unittest.TestCase):
             "gateway-redis without replica": (scale("gateway-redis", 1), "assert_ha_topology"),
             "launch-redis serviceName names no Service": (put("StatefulSet", "launch-redis", ["spec", "serviceName"], "launch-redis"), "assert_ha_topology"),
             "two sentinels": (scale("launch-redis-sentinel", 2), "assert_ha_topology"),
-            "sentinel quorum 3": (put("ConfigMap", "redis-ha-scripts", ["data", "sentinel-start.sh"], "sentinel monitor $set_name $primary 6379 3\n"), "assert_ha_topology"),
+            "sentinel quorum 3": (put("ConfigMap", "redis-ha-scripts", ["data", "sentinel-start.sh"], SENTINEL_SH.replace("6379 2", "6379 3")), "assert_ha_topology"),
+            "sentinel does not announce hostnames": (put("ConfigMap", "redis-ha-scripts", ["data", "sentinel-start.sh"], SENTINEL_SH.replace("sentinel announce-hostnames yes\n", "")), "assert_ha_topology"),
+            "sentinel does not announce its DNS name": (put("ConfigMap", "redis-ha-scripts", ["data", "sentinel-start.sh"], SENTINEL_SH.replace("sentinel announce-ip $self\n", "")), "assert_ha_topology"),
+            "sentinel announces an IP": (put("ConfigMap", "redis-ha-scripts", ["data", "sentinel-start.sh"], SENTINEL_SH.replace("$self", "$POD_IP")), "assert_ha_topology"),
+            "replica does not announce its hostname": (put("ConfigMap", "redis-ha-scripts", ["data", "redis-start.sh"], "exec docker-entrypoint.sh redis-server \"$@\"\n"), "assert_ha_topology"),
+            "sentinel serviceName names no Service": (put("StatefulSet", "gateway-redis-sentinel", ["spec", "serviceName"], "gateway-redis-sentinel-peers"), "assert_ha_topology"),
+            "sentinel closed to its own redis pods": (put("NetworkPolicy", "gateway-redis-sentinel", ["spec", "ingress", 0, "from"], [pod("gateway"), pod("gateway-redis-sentinel")]), "assert_ha_topology"),
+            "mesh port missing on a meshed rule": (put("NetworkPolicy", "grpc-to-catalog", ["spec", "ingress", 0, "ports"], [{"protocol": "TCP", "port": 8081}]), "assert_linkerd_inbound_port"),
+            "mesh port without a protocol match": (put("NetworkPolicy", "grpc-to-catalog", ["spec", "ingress", 0, "ports"], [{"protocol": "TCP", "port": 8081}, {"protocol": "UDP", "port": 4143}]), "assert_linkerd_inbound_port"),
+            "meshed rule without ports": (put("NetworkPolicy", "grpc-to-catalog", ["spec", "ingress", 0, "ports"], []), "assert_linkerd_inbound_port"),
             "sentinel open to another service": (put("NetworkPolicy", "gateway-redis-sentinel", pol + ["podSelector", "matchLabels", NAME], "order"), "assert_ha_topology"),
             "sentinel policy without ports": (put("NetworkPolicy", "launch-redis-sentinel", ["spec", "ingress", 0, "ports"], []), "assert_ha_topology"),
             "sentinel policy removed": (drop("NetworkPolicy", "launch-redis-sentinel"), "assert_ha_topology"),

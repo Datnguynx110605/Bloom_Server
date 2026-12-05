@@ -79,6 +79,11 @@ patches:
                     matchLabels: {app.kubernetes.io/name: launch, app.kubernetes.io/component: api}
   # Linkerd (HLD-ADR-011): the namespace injects every pod; only the service pods stay meshed. The data tier and observability speak
   # Postgres/Redis/AMQP/OTLP and are guarded by NetworkPolicies, so they opt out and save a sidecar each.
+  # A meshed caller reaches a meshed pod through the inbound proxy on 4143, not on 8080/8081, so every rule that admits
+  # meshed pods also opens it. gateway-from-ingress-nginx stays as is: ingress-nginx is unmeshed and arrives on 8080.
+  - target: {kind: NetworkPolicy, name: ^(grpc-to-.+|services-from-gateway)$}
+    patch: |-
+      - {op: add, path: /spec/ingress/0/ports/-, value: {protocol: TCP, port: 4143}}
   - target: {kind: Namespace, name: bloom}
     patch: |-
       - op: add

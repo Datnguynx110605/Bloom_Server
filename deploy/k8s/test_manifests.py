@@ -423,7 +423,8 @@ def _sentinel_policy_ok(docs, svc) -> bool:
         for rule in p["spec"].get("ingress", []):
             if _selects(p["spec"]["podSelector"], labels) and [x.get("port") for x in rule.get("ports", [])] == [26379]:
                 srcs = [f["podSelector"]["matchLabels"][NAME] for f in rule.get("from", []) if set(f) == {"podSelector"}]
-                if sorted(srcs) == sorted([svc, f"{svc}-redis-sentinel"]) and len(srcs) == len(rule["from"]):
+                # the service's pods, its Sentinels, and its Redis pods (redis-start.sh asks Sentinel for the primary)
+                if sorted(srcs) == sorted([svc, f"{svc}-redis-sentinel", f"{svc}-redis"]) and len(srcs) == len(rule["from"]):
                     return True
     return False
 
@@ -438,13 +439,20 @@ def assert_ha_topology(docs, profile):
     required = pod_spec(sets["rabbitmq"]).get("affinity", {}).get("podAntiAffinity", {}).get("requiredDuringSchedulingIgnoredDuringExecution", [])
     assert any(t.get("topologyKey") == "kubernetes.io/hostname" for t in required), "ha: rabbitmq needs required pod anti-affinity on kubernetes.io/hostname"
     scripts = [c["data"] for c in by_kind(docs, "ConfigMap") if meta_name(c) == "redis-ha-scripts"]
-    assert scripts and re.search(r"sentinel monitor \S+ \S+ 6379 2$", scripts[0].get("sentinel-start.sh", ""), re.M), "ha: sentinel script must monitor with quorum 2"
+    assert scripts, "ha: ConfigMap redis-ha-scripts missing"
+    sentinel_sh, redis_sh = scripts[0].get("sentinel-start.sh", ""), scripts[0].get("redis-start.sh", "")
+    assert re.search(r"sentinel monitor \S+ \S+ 6379 2$", sentinel_sh, re.M), "ha: sentinel script must monitor with quorum 2"
+    # IPs change at every restart: Sentinel must announce its stable DNS name and Redis replicas theirs.
+    assert re.search(r"^sentinel resolve-hostnames yes$", sentinel_sh, re.M) and re.search(r"^sentinel announce-hostnames yes$", sentinel_sh, re.M), "ha: sentinel script must set resolve-hostnames and announce-hostnames yes"
+    assert re.search(r"^sentinel announce-ip \$self$", sentinel_sh, re.M) and "-sentinel-nodes." in sentinel_sh, "ha: sentinel script must announce its per-pod DNS name"
+    assert "--replica-announce-ip" in redis_sh, "ha: redis-start.sh must announce the replica's DNS name (--replica-announce-ip)"
     svcs = {meta_name(s) for s in by_kind(docs, "Service")}
     for svc in ("gateway", "launch"):
         assert sets[f"{svc}-redis"]["spec"]["replicas"] == 2, f"ha: {svc}-redis replicas must be 2 (primary + replica)"
         assert sets[f"{svc}-redis"]["spec"]["serviceName"] in svcs, f"ha: {svc}-redis serviceName names no Service (per-pod DNS needs a headless one)"
         assert sets[f"{svc}-redis-sentinel"]["spec"]["replicas"] == 3, f"ha: {svc}-redis-sentinel replicas must be 3"
         assert f"{svc}-redis-sentinel" in svcs, f"ha: Service {svc}-redis-sentinel missing"
+        assert sets[f"{svc}-redis-sentinel"]["spec"]["serviceName"] in svcs, f"ha: {svc}-redis-sentinel serviceName names no Service (per-pod DNS needs a headless one)"
         assert _sentinel_policy_ok(docs, svc), f"ha: no NetworkPolicy admits only {svc} pods and its sentinels to {svc}-redis-sentinel:26379"
     hpas = {meta_name(h): h for h in by_kind(docs, "HorizontalPodAutoscaler")}
     assert set(hpas) == {"gateway-api", "launch-api"}, f"ha: HPAs {sorted(hpas)}, want gateway-api and launch-api"
@@ -463,6 +471,7 @@ def assert_ha_topology(docs, profile):
 
 
 MESH_DOMAIN = "bloom.serviceaccount.identity.linkerd.cluster.local"
+MESH_PORT = 4143  # Linkerd's inbound proxy port: a meshed caller reaches a meshed pod here, not on 8080/8081
 
 
 def _service_policies(docs) -> list[dict]:
@@ -484,7 +493,9 @@ def assert_linkerd_policies(docs, profile):
     for p in policies:
         name = meta_name(p)
         (rule,) = p["spec"]["ingress"]
-        (port,) = [x["port"] for x in rule["ports"]]
+        app_ports = [x["port"] for x in rule.get("ports", []) if x["port"] != MESH_PORT]
+        assert len(app_ports) == 1, f"NetworkPolicy {name}: want one application port, got {app_ports}"
+        port = app_ports[0]
         assert name in servers, f"ha: no Server {name} for NetworkPolicy {name}"
         server = servers[name]["spec"]
         assert server["podSelector"] == p["spec"]["podSelector"] and server["port"] == port, f"Server {name}: selector/port differ from NetworkPolicy {name}"
@@ -497,6 +508,17 @@ def assert_linkerd_policies(docs, profile):
             assert ids == {f"{s}.{MESH_DOMAIN}" for s in pods}, f"MeshTLSAuthentication {refs[0]['name']}: identities {sorted(ids)} differ from NetworkPolicy {name} sources {sorted(pods)}"
         else:  # a source outside the mesh (ingress-nginx): only an address match is possible; the NetworkPolicy still pins the namespace
             assert [r["kind"] for r in refs] == ["NetworkAuthentication"] and refs[0]["name"] in net, f"AuthorizationPolicy {name}: want an existing NetworkAuthentication, got {refs}"
+
+
+def assert_linkerd_inbound_port(docs, profile):
+    """ha: a NetworkPolicy rule that admits meshed pods to a meshed target must also open TCP 4143, with explicit ports."""
+    if profile != "ha":
+        return
+    for p in _service_policies(docs):
+        for rule in p["spec"]["ingress"]:
+            if any("podSelector" in f for f in rule.get("from", [])):  # the unmeshed ingress controller arrives on 8080 directly
+                ports = [(x.get("protocol", "TCP"), x.get("port")) for x in rule.get("ports", [])]
+                assert ("TCP", MESH_PORT) in ports, f"NetworkPolicy/{meta_name(p)}: rule from meshed pods does not open TCP {MESH_PORT} (ports {ports})"
 
 
 def assert_linkerd_scope(docs, profile):
@@ -545,6 +567,7 @@ ASSERTIONS = [
     assert_sentinel_env,
     assert_ha_topology,
     assert_linkerd_policies,
+    assert_linkerd_inbound_port,
     assert_linkerd_scope,
 ]
 # The migrate/ render is its own kustomization (a Job's pod template is immutable), run as profile "migrate".

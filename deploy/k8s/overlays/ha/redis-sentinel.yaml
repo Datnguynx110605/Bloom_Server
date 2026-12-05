@@ -9,7 +9,7 @@ metadata:
     app.kubernetes.io/component: redis-sentinel
     app.kubernetes.io/part-of: bloom
 spec:
-  serviceName: gateway-redis-sentinel
+  serviceName: gateway-redis-sentinel-nodes
   replicas: 3
   podManagementPolicy: Parallel
   selector:
@@ -70,6 +70,23 @@ spec:
   ports:
     - {name: sentinel, port: 26379, targetPort: sentinel}
 ---
+# Headless, publishes not-ready pods: stable per-pod DNS names (<pod>.gateway-redis-sentinel-nodes) that each Sentinel announces to its peers.
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway-redis-sentinel-nodes
+  labels:
+    app.kubernetes.io/name: gateway-redis-sentinel
+    app.kubernetes.io/component: redis-sentinel
+    app.kubernetes.io/part-of: bloom
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: gateway-redis-sentinel
+  ports:
+    - {name: sentinel, port: 26379, targetPort: sentinel}
+---
 # Headless, publishes not-ready pods: Redis pod DNS names (<pod>.gateway-redis-nodes) for the first boot and for replicas.
 apiVersion: v1
 kind: Service
@@ -116,6 +133,7 @@ spec:
     - from:
         - podSelector: {matchLabels: {app.kubernetes.io/name: gateway}}
         - podSelector: {matchLabels: {app.kubernetes.io/name: gateway-redis-sentinel}}
+        - podSelector: {matchLabels: {app.kubernetes.io/name: gateway-redis}} # redis-start.sh asks Sentinel who the primary is
       ports:
         - {protocol: TCP, port: 26379}
 ---
@@ -128,7 +146,7 @@ metadata:
     app.kubernetes.io/component: redis-sentinel
     app.kubernetes.io/part-of: bloom
 spec:
-  serviceName: launch-redis-sentinel
+  serviceName: launch-redis-sentinel-nodes
   replicas: 3
   podManagementPolicy: Parallel
   selector:
@@ -189,6 +207,23 @@ spec:
   ports:
     - {name: sentinel, port: 26379, targetPort: sentinel}
 ---
+# Headless, publishes not-ready pods: stable per-pod DNS names (<pod>.launch-redis-sentinel-nodes) that each Sentinel announces to its peers.
+apiVersion: v1
+kind: Service
+metadata:
+  name: launch-redis-sentinel-nodes
+  labels:
+    app.kubernetes.io/name: launch-redis-sentinel
+    app.kubernetes.io/component: redis-sentinel
+    app.kubernetes.io/part-of: bloom
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: launch-redis-sentinel
+  ports:
+    - {name: sentinel, port: 26379, targetPort: sentinel}
+---
 # Headless, publishes not-ready pods: Redis pod DNS names (<pod>.launch-redis-nodes) for the first boot and for replicas.
 apiVersion: v1
 kind: Service
@@ -235,5 +270,6 @@ spec:
     - from:
         - podSelector: {matchLabels: {app.kubernetes.io/name: launch}}
         - podSelector: {matchLabels: {app.kubernetes.io/name: launch-redis-sentinel}}
+        - podSelector: {matchLabels: {app.kubernetes.io/name: launch-redis}} # redis-start.sh asks Sentinel who the primary is
       ports:
         - {protocol: TCP, port: 26379}
