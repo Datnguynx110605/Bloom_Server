@@ -1,5 +1,9 @@
 name: ci
-on: [push, pull_request]
+# push only on main: PR branches are covered by pull_request; the main push run tests the merge commit and triggers deploy.yml
+on:
+  push:
+    branches: [main]
+  pull_request:
 permissions:
   contents: read
 jobs:
