@@ -47,22 +47,26 @@ jobs:
           printf '%s' "$KUBECONFIG_B64" | base64 -d > "$RUNNER_TEMP/kubeconfig"
           echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
 
-      - name: Read the sha running in the cluster
+      - name: Read what runs in the cluster
         id: state
         run: |
           set -euo pipefail
           # --ignore-not-found: no ConfigMap means a first deploy; any other failure (auth, network) stops the run.
           sha="$(kubectl -n bloom get configmap deploy-state --ignore-not-found -o jsonpath='{.data.sha}')"
           echo "deployed=$sha" >> "$GITHUB_OUTPUT"
+          # "<deployment> <image>" per line: changed_services.py builds every service whose image carries no tag to keep.
+          kubectl -n bloom get deployments -o jsonpath='{range .items[*]}{.metadata.name} {.spec.template.spec.containers[0].image}{"\n"}{end}' > "$RUNNER_TEMP/images.txt"
 
       - name: Refuse placeholder secrets
         run: python3 -I deploy/k8s/changed_services.py --check-placeholders
 
+      # skip=true when this commit is older than the one running (ci runs can finish out of order): the steps below that
+      # change the cluster check it, so an older commit never rolls production back.
       - name: Detect changed services
         id: changed
         env:
           DEPLOYED_SHA: ${{ steps.state.outputs.deployed }}
-        run: python3 -I deploy/k8s/changed_services.py "$DEPLOYED_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
+        run: python3 -I deploy/k8s/changed_services.py "$DEPLOYED_SHA" "$HEAD_SHA" "$RUNNER_TEMP/images.txt" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v3
 
@@ -96,7 +100,8 @@ jobs:
           # A Job's pod template is immutable, so the previous Job goes first.
           kubectl -n bloom delete job migrate --ignore-not-found
           (cd deploy/k8s/migrate && kustomize edit set image "bloom-migrate=ghcr.io/$owner/bloom-migrate:$HEAD_SHA")
-          kubectl apply -k deploy/k8s/migrate
+          # The pinned kustomize (the one check.sh validates), not kubectl's embedded one.
+          kustomize build deploy/k8s/migrate | kubectl apply -f -
           if ! kubectl -n bloom wait --for=condition=complete job/migrate --timeout=10m; then
             kubectl -n bloom describe job/migrate || true
             kubectl -n bloom logs job/migrate --all-containers --tail=-1 || true
@@ -105,6 +110,7 @@ jobs:
           fi
 
       - name: Apply manifests
+        if: steps.changed.outputs.skip != 'true'
         env:
           BUILT_SERVICES: ${{ steps.changed.outputs.services }}
         run: |
@@ -119,14 +125,15 @@ jobs:
               *)
                 # Unchanged: keep whatever is running, so this apply does not roll it back to the placeholder image name.
                 image="$(kubectl -n bloom get deployment "$svc-api" -o jsonpath='{.spec.template.spec.containers[0].image}')"
-                case "$image" in *:*) tag="${image##*:}" ;; *) echo "::error::$svc-api runs '$image' and was not rebuilt; no tag to keep"; exit 1 ;; esac
+                case "$image" in *:*) tag="${image##*:}" ;; *) echo "::error::$svc-api runs '$image' and was not rebuilt; no tag to keep (it changed since detection)"; exit 1 ;; esac
                 ;;
             esac
             kustomize edit set image "bloom-$svc=ghcr.io/$owner/bloom-$svc:$tag"
           done
-          kubectl apply -k .
+          kustomize build . | kubectl apply -f -
 
       - name: Wait for rollouts
+        if: steps.changed.outputs.skip != 'true'
         run: |
           set -euo pipefail
           for d in $(kubectl -n bloom get deployments -o name); do
@@ -134,4 +141,5 @@ jobs:
           done
 
       - name: Record deployed sha
+        if: steps.changed.outputs.skip != 'true'
         run: kubectl -n bloom create configmap deploy-state --from-literal=sha="$HEAD_SHA" --dry-run=client -o yaml | kubectl -n bloom apply -f -
