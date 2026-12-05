@@ -293,6 +293,18 @@ def assert_ingress_host(docs, profile):
         assert hosts and set(hosts) == {host}, f"{meta_name(ing)}: hosts {hosts}, want {host}"
 
 
+SOLVER_LABEL = {"acme.cert-manager.io/http01-solver": "true"}  # cert-manager v1.21 solver pods; they listen on 8089
+
+
+def assert_acme_solver_reachable(docs, profile):
+    """Let's Encrypt HTTP-01 needs ingress-nginx to reach the solver pod in this namespace through default-deny."""
+    ingress_nginx = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ingress-nginx"}}}
+    ok = [p for p in by_kind(docs, "NetworkPolicy") for r in p["spec"].get("ingress", [])
+          if p["spec"]["podSelector"] == {"matchLabels": SOLVER_LABEL} and r.get("from") == [ingress_nginx]
+          and [(x.get("protocol", "TCP"), x.get("port")) for x in r.get("ports", [])] == [("TCP", 8089)]]
+    assert ok, f"no NetworkPolicy admits ingress-nginx to the HTTP-01 solver pods {SOLVER_LABEL} on TCP 8089"
+
+
 OBSERVABILITY = ["otel-collector", "prometheus", "tempo", "loki", "grafana"]
 
 
@@ -544,6 +556,14 @@ def assert_migrate_unmeshed(docs, profile):
     assert _pod_annotations(job).get("linkerd.io/inject") == "disabled", "Job migrate: pod template needs linkerd.io/inject: disabled"
 
 
+def assert_issuer_solver_unmeshed(docs, rendered):
+    """Bootstrap: on ha the namespace injects every pod; the ClusterIssuer's solver pods opt out (a sidecar there only adds a failure mode)."""
+    (issuer,) = [d for d in by_kind(docs, "ClusterIssuer") if meta_name(d) == "letsencrypt"]
+    for s in issuer["spec"]["acme"]["solvers"]:
+        got = s["http01"]["ingress"].get("podTemplate", {}).get("metadata", {}).get("annotations", {}).get("linkerd.io/inject")
+        assert got == "disabled", f"ClusterIssuer solver podTemplate linkerd.io/inject {got!r}, want 'disabled'"
+
+
 def plural(kind: str) -> str:
     low = kind.lower()
     return low[:-1] + "ies" if low.endswith("y") else low + ("es" if low.endswith("s") else "s")
@@ -584,6 +604,7 @@ ASSERTIONS = [
     assert_grpc_edges,
     assert_namespace_bloom,
     assert_ingress_host,
+    assert_acme_solver_reachable,
     assert_databases_and_roles,
     assert_pooler_budgets,
     assert_app_pool_matches_pooler,
@@ -610,7 +631,7 @@ def main(profile, path, *rendered) -> int:
     docs = load(path)
     failed = 0
     # profile "bootstrap": `rendered` are the other render files (overlays, migrate) the CI Role has to cover.
-    checks = {"migrate": MIGRATE_ASSERTIONS, "bootstrap": [assert_ci_role_covers]}.get(profile, ASSERTIONS)
+    checks = {"migrate": MIGRATE_ASSERTIONS, "bootstrap": [assert_ci_role_covers, assert_issuer_solver_unmeshed]}.get(profile, ASSERTIONS)
     for check in checks:
         try:
             check(docs, [d for r in rendered for d in load(r)]) if profile == "bootstrap" else check(docs, profile)

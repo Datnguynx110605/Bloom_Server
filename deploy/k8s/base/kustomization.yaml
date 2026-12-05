@@ -18,5 +18,6 @@ resources:
   - gateway/ingress.yaml
   - network-policies/default-deny-ingress.yaml
   - network-policies/gateway-from-ingress-nginx.yaml
+  - network-policies/acme-http01-solver.yaml
   - network-policies/services-from-gateway.yaml
   - network-policies/grpc.yaml

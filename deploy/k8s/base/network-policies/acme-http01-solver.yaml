@@ -1,0 +1,18 @@
+# cert-manager runs its HTTP-01 solver pod (port 8089) in this namespace for each certificate; default-deny would stop
+# ingress-nginx reaching it and Let's Encrypt validation would time out. Label and port: cert-manager v1.21 pkg/issuer/acme/http/pod.go.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: acme-http01-solver
+spec:
+  podSelector:
+    matchLabels:
+      acme.cert-manager.io/http01-solver: "true"
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - {protocol: TCP, port: 8089}

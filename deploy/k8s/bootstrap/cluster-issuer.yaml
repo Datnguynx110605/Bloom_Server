@@ -13,3 +13,7 @@ spec:
       - http01:
           ingress:
             ingressClassName: nginx
+            podTemplate:
+              metadata:
+                annotations:
+                  linkerd.io/inject: disabled # ha injects the whole namespace; a sidecar on the short-lived solver pod only adds failure modes

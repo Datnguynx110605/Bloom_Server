@@ -67,6 +67,49 @@ class GrpcEdges(unittest.TestCase):
         self.check({"from": [pod("gateway")], "ports": [{"port": 8082, "endPort": 9000}]})
 
 
+class AcmeSolver(unittest.TestCase):
+    """default-deny would stop ingress-nginx reaching cert-manager's HTTP-01 solver pods, so no certificate would ever issue."""
+    LABEL = {"acme.cert-manager.io/http01-solver": "true"}
+    INGRESS = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ingress-nginx"}}}
+
+    def docs(self, **over):
+        rule = {"from": [self.INGRESS], "ports": [{"protocol": "TCP", "port": 8089}], **over}
+        return [{"kind": "NetworkPolicy", "metadata": {"name": "acme-http01-solver"},
+                 "spec": {"podSelector": {"matchLabels": self.LABEL}, "ingress": [rule]}}]
+
+    def test_valid_passes(self):
+        tm.assert_acme_solver_reachable(self.docs(), "single")
+
+    def test_breaks_fail(self):
+        other_ns = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "other"}}}
+        for label, docs in {
+            "no policy": [],
+            "wrong port": self.docs(ports=[{"protocol": "TCP", "port": 8080}]),
+            "wrong namespace": self.docs(**{"from": [other_ns]}),
+            "any source": self.docs(**{"from": []}),
+            "wrong pods": [{**self.docs()[0], "spec": {**self.docs()[0]["spec"], "podSelector": {}}}],
+        }.items():
+            with self.subTest(label), self.assertRaises(AssertionError):
+                tm.assert_acme_solver_reachable(docs, "single")
+
+
+class IssuerSolverUnmeshed(unittest.TestCase):
+    """ha injects the whole namespace; a Linkerd sidecar on the short-lived solver pod is useless, so the issuer opts it out."""
+
+    def issuer(self, annotations):
+        pod_template = {"metadata": {"annotations": annotations}}
+        return [{"kind": "ClusterIssuer", "metadata": {"name": "letsencrypt"},
+                 "spec": {"acme": {"solvers": [{"http01": {"ingress": {"podTemplate": pod_template}}}]}}}]
+
+    def test_valid_passes(self):
+        tm.assert_issuer_solver_unmeshed(self.issuer(OFF), [])
+
+    def test_missing_opt_out_fails(self):
+        for annotations in ({}, {"linkerd.io/inject": "enabled"}):
+            with self.subTest(annotations), self.assertRaises(AssertionError):
+                tm.assert_issuer_solver_unmeshed(self.issuer(annotations), [])
+
+
 class NamespaceBloom(unittest.TestCase):
     def test_passes(self):
         tm.assert_namespace_bloom([{"kind": "Namespace", "metadata": {"name": "bloom"}},

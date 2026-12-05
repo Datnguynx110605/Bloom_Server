@@ -68,7 +68,6 @@ Chosen:
 - ✅ After the one-time cluster setup, `kubectl apply -k` deploys either profile; moving from `single` to `ha` needs a few minutes of downtime and no data move.
 - ✅ HLD §9.5 stays the single design; `ha` implements it in full.
 - ❌ `single` offers none of the availability or launch-peak guarantees; use it only where that is acceptable.
-- ❌ ingress-nginx runs one replica on both profiles, so on `ha` the ingress is down while its pod reschedules after a node loss. It can be scaled by hand.
 - ⚠️ Not yet exercised on a real EC2 cluster (needs the owner's AWS account, domain and keys); the first deploy will confirm or correct this record, which is why it is `Proposed`.
 
 ## Links

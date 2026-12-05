@@ -89,7 +89,7 @@ Use Ubuntu Server 24.04 LTS, **x86_64** (the images are amd64 only). Root volume
 - 3x t3.large, same AMI and volumes, one security group for all three, one Elastic IP on node 1 (the Kubernetes API endpoint for CI and `kubectl`; `<elastic-ip>` below).
 - The security group is the table above plus a rule allowing **all traffic from the group itself** (etcd 2379-2380, kubelet 10250, Flannel VXLAN 8472/udp, pod traffic).
 - **Network Load Balancer** (internet-facing, same VPC and subnets): listeners TCP 80 and TCP 443, each to a target group of type *instance*, protocol TCP, same port, health check TCP on the traffic port, all 3 nodes registered, **client IP preservation on** (the default for instance targets; the per-IP rate limits need the real client address, spec 6.3). Because the client IP is preserved, the node security group sees client addresses, which is why 80/443 are open to 0.0.0.0/0 above.
-- With `externalTrafficPolicy: Local` (`deploy/k8s/bootstrap/addons/ingress-nginx.yaml`) only nodes that run an ingress-nginx pod should pass the health check; check the target group's health status after section 13. See section 17 for the single-replica caveat.
+- ingress-nginx runs as a DaemonSet (`deploy/k8s/bootstrap/addons/ingress-nginx.yaml`), one pod per node, with `externalTrafficPolicy: Local`, so all three targets pass the health check; check the target group's health status after section 13.
 - NLB and security groups are created by hand; there is no IaC.
 
 ## 5. k3s
@@ -154,7 +154,7 @@ linkerd check
 
 | Add-on | Chart / version | Namespace |
 |---|---|---|
-| ingress-nginx (`externalTrafficPolicy: Local`) | 4.15.1 | `ingress-nginx` |
+| ingress-nginx (DaemonSet, `externalTrafficPolicy: Local`) | 4.15.1 | `ingress-nginx` |
 | cert-manager | v1.21.3 | `cert-manager` |
 | sealed-secrets (controller `sealed-secrets-controller`) | 2.22.0, from `bitnami.github.io/sealed-secrets` | `kube-system` |
 | cloudnative-pg | 0.29.2 (operator 1.30.2) | `cnpg-system` |
@@ -459,7 +459,6 @@ No node-failure survival (one node, one EBS volume); no Postgres replica (1 inst
 - **KEDA reads queue lengths over HTTP with the default vhost**: the host in Secret `keda-rabbitmq` ends in `/`; confirm the ScaledObjects report READY on `ha`.
 - **Redis Sentinel failover on `ha`:** clients use `<svc>-redis-sentinel:26379,serviceName=<svc>-redis` and the Sentinels announce hostnames; exercise one failover (section 13).
 - **Linkerd on `ha`:** the inbound proxy port 4143 is opened in the NetworkPolicies and kubelet probe authorization on Server-selected pods is assumed; confirm with `linkerd check --proxy` and the pod probes. ingress-nginx is **not meshed**: the gateway's allow rule is a `NetworkAuthentication` for 0.0.0.0/0 (the NetworkPolicy still pins the source to the `ingress-nginx` namespace). The identity issuer certificate expires after one year (section 6).
-- **ingress-nginx runs one replica** (chart default) on both profiles. On `ha` the NLB health checks therefore keep only that node in rotation, and the ingress is down while the pod reschedules after a node loss. To spread it: `kubectl -n ingress-nginx scale deployment ingress-nginx-controller --replicas=3` (not recorded in the manifests; a chart upgrade may reset it).
 - **Never exercised on a real cluster:** `kubeseal` output, RabbitMQ booting from the generated `definitions.json`, the Redis/Sentinel start scripts, the Linkerd policies.
 - **Backups:** the `ObjectStore` has no retention policy (the bucket grows until you add one); CNPG also creates an unused empty `app` database (there is no `bootstrap.initdb`).
 - **RabbitMQ permissions are broader than "own only":** each service user has `configure` on the foreign exchanges it declares and `write` on `amq.default` (the code's declares and the retry/DLQ publishes need both).

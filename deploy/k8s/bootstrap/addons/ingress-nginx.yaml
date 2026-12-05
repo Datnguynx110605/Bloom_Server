@@ -12,5 +12,6 @@ spec:
   createNamespace: true
   valuesContent: |-
     controller:
+      kind: DaemonSet # one pod per node: with Local, the NLB health check passes on every node (3 on ha)
       service:
         externalTrafficPolicy: Local
