@@ -136,7 +136,8 @@ def data_docs():
         docs.append({"kind": "Pooler", "metadata": {"name": f"pg-pooler-{s}"}, "spec": {
             "type": "rw", "cluster": {"name": "bloom-pg"},
             "template": {"spec": {"containers": [{"name": "pgbouncer", "resources": {"requests": {"cpu": "1m", "memory": "1Mi"}, "limits": {"memory": "1Mi"}}}]}},
-            "pgbouncer": {"poolMode": "transaction", "parameters": {"default_pool_size": str(tm.POOL_BUDGET.get(s, 15)), "max_prepared_statements": "100"}}}})
+            "pgbouncer": {"poolMode": "transaction", "parameters": {"default_pool_size": str(tm.POOL_BUDGET.get(s, 15)), "max_prepared_statements": "100",
+                                                                          "max_client_conn": str(tm.POOL_BUDGET.get(s, 15) * tm.MAX_CLIENT_PODS.get(s, 5))}}}})
     for s in tm.REDIS_SERVICES:
         name = f"{s}-redis"
         args = ["--appendonly", "yes", "--appendfsync", "everysec"] if s == "launch" else []
@@ -213,6 +214,8 @@ class DataTier(unittest.TestCase):
             "app pool differs from pooler": (set_("Pooler", "pg-pooler-catalog", ["spec", "pgbouncer", "parameters", "default_pool_size"], "20"), "assert_app_pool_matches_pooler"),
             "budget over max_connections": (set_("Cluster", "bloom-pg", ["spec", "postgresql", "parameters", "max_connections"], "100"), "assert_pooler_budgets"),
             "pooler missing": (drop("Pooler", "pg-pooler-order"), "assert_pooler_budgets"),
+            "launch client limit below its 10 pods x 40": (set_("Pooler", "pg-pooler-launch", ["spec", "pgbouncer", "parameters", "max_client_conn"], "399"), "assert_pooler_budgets"),
+            "client limit left at the pgbouncer default": (set_("Pooler", "pg-pooler-order", ["spec", "pgbouncer", "parameters"], {"default_pool_size": "40", "max_prepared_statements": "100"}), "assert_pooler_budgets"),
             "pooler instances multiply the budget": (set_("Pooler", "pg-pooler-launch", ["spec", "instances"], 2), "assert_pooler_budgets"),
             "pooler no resources": (set_("Pooler", "pg-pooler-order", ["spec", "template", "spec", "containers", 0, "resources"], {}), "assert_resources_set"),
             "cluster no resources": (set_("Cluster", "bloom-pg", ["spec", "resources"], {}), "assert_resources_set"),

@@ -147,6 +147,8 @@ DB_SERVICES = [s for s in SERVICES if s != "gateway"]
 REDIS_SERVICES = [s for s in SERVICES if s != "payment"]
 CLUSTER = "bloom-pg"
 POOL_BUDGET = {"launch": 40, "order": 40}  # every other database service: 15 (HLD-ADR-004)
+# Most pods that can open client connections to one Pooler at full ha scale-out: launch 6 API (HPA max) + 4 workers (KEDA max), the others 1 API + 4 workers.
+MAX_CLIENT_PODS = {"launch": 10}  # every other database service: 5
 
 
 def _cluster(docs) -> dict:
@@ -181,6 +183,8 @@ def assert_pooler_budgets(docs, profile):
         want = POOL_BUDGET.get(s, 15)
         assert params.get("default_pool_size") == str(want), f"pg-pooler-{s}: default_pool_size {params.get('default_pool_size')!r}, want {str(want)!r}"
         assert params.get("max_prepared_statements") == "100", f"pg-pooler-{s}: max_prepared_statements {params.get('max_prepared_statements')!r}"
+        clients = want * MAX_CLIENT_PODS.get(s, 5)  # each pod's Npgsql pool is at most the budget
+        assert int(params.get("max_client_conn", 0)) >= clients, f"pg-pooler-{s}: max_client_conn {params.get('max_client_conn')!r} below {clients} (pool {want} x {MAX_CLIENT_PODS.get(s, 5)} pods; pgbouncer defaults to 100)"
         total += want * spec.get("instances", 1)  # every Pooler instance opens its own default_pool_size server connections
     limit = int(_cluster(docs)["spec"]["postgresql"]["parameters"]["max_connections"])
     assert total <= limit - 20, f"pool budgets (pool size x instances) sum {total} > max_connections {limit} - 20"

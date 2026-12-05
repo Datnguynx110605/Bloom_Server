@@ -67,7 +67,7 @@ Two buckets, two IAM users. Do this in the console; names are yours (bucket name
 **Backups bucket** (`<backups-bucket>`, same region, all public access blocked, default encryption on): Postgres WAL archive and daily base backups (RPO at most 5 minutes, HLD-ADR-014).
 
 - IAM user `bloom-pg-backups` with the same policy shape on `<backups-bucket>` (object `Put/Get/Delete`, bucket `ListBucket/GetBucketLocation`); its access key goes into `data.env` (section 10).
-- No lifecycle or retention is configured by the manifests (known limit, section 17).
+- The `ObjectStore` keeps backups and WAL for 30 days (`retentionPolicy: 30d` in `deploy/k8s/base/data/postgres/object-store.yaml`; change it there). Configure no S3 lifecycle rule on this bucket: the plugin deletes expired objects itself.
 
 ## 4. AWS: EC2 and network
 
@@ -184,12 +184,12 @@ kubectl get crd clusterissuers.cert-manager.io clusters.postgresql.cnpg.io \
 
 ```bash
 kubeseal --fetch-cert > /dev/null && echo "controller reachable"
-kubectl -n kube-system get secret -l sealedsecrets.bitnami.com/sealed-secrets-key -o yaml > sealed-secrets-key-backup.yaml
+(umask 077 && kubectl -n kube-system get secret -l sealedsecrets.bitnami.com/sealed-secrets-key -o yaml > ~/sealed-secrets-key-backup.yaml)
 ```
 
-`sealed-secrets-key-backup.yaml` is the private key that decrypts every SealedSecret in git. Store it **outside the repository** (encrypted disk, password manager, offline copy) and delete the local file. If the key is lost, every secret must be re-entered and re-sealed. The controller creates a new key every 30 days (old ones stay valid), so repeat the backup after each renewal or at least before any cluster rebuild.
+`~/sealed-secrets-key-backup.yaml` is the private key that decrypts every SealedSecret in git. It is written to your home directory, outside the repository: move it to secure storage (encrypted disk, password manager, offline copy) and delete the local file. If the key is lost, every secret must be re-entered and re-sealed. The controller creates a new key every 30 days (old ones stay valid), so repeat the backup after each renewal or at least before any cluster rebuild.
 
-Restoring on a rebuilt cluster: `kubectl apply -f sealed-secrets-key-backup.yaml`, then `kubectl -n kube-system rollout restart deployment/sealed-secrets-controller`.
+Restoring on a rebuilt cluster: `kubectl apply -f ~/sealed-secrets-key-backup.yaml` (from wherever you stored it), then `kubectl -n kube-system rollout restart deployment/sealed-secrets-controller`.
 
 `seal-secrets.sh` fetches the certificate from the cluster by itself (kubeseal's defaults match the controller name and namespace). To seal offline, save `kubeseal --fetch-cert > cert.pem` and pass `--cert cert.pem`.
 
@@ -219,7 +219,7 @@ Rules (the generation command sits next to each variable in the `.env.example`):
 - 32-byte keys (`CodePepper`, `CodeEncryptionKey`, `TotpKey`): `openssl rand -base64 32`. `Notification__CodeEncryptionKey` must equal `Identity__CodeEncryptionKey`. `Launch__PassKeys__0__Key`: base64, at least 32 bytes.
 - `Identity__SigningKeys__0__PrivateKeyPem`: P-256 PKCS#8 PEM on **one line with literal `\n`**, inside double quotes; `seal-secrets.sh` turns the `\n` into real newlines.
 - `Identity__DataProtection__Certificate`: base64 PKCS#12 with a private key and no password.
-- **Passwords you invent here are the real ones.** Generate each with `openssl rand -hex 24`. A service's `Database` password becomes its Postgres role password, and its `RabbitMq` password becomes its RabbitMQ user password (percent-encode special characters in the URI; hex needs none). (The comments in the per-service `.env.example` files say these passwords are in `data.env`; they are not: only the values listed under `data.env` below are.) The `Database` username must be the service name, except Inventory, which must use `inventory_app`.
+- **Passwords you invent here are the real ones.** Generate each with `openssl rand -hex 24`. A service's `Database` password becomes its Postgres role password, and its `RabbitMq` password becomes its RabbitMQ user password (percent-encode special characters in the URI; hex needs none). The `Database` username must be the service name, except Inventory, which must use `inventory_app`.
 - `Maximum Pool Size` is already set to the Pooler's budget (launch 40, order 40, the other six 15; sum 170 of Postgres `max_connections` 200). Do not change it without changing the matching `default_pool_size` in `deploy/k8s/base/data/postgres/poolers.yaml`.
 - Catalog: the images bucket, its region and the `bloom-catalog-images` key. Payment: Stripe key and the webhook signing secret. The `whsec_` secret does not exist until the Stripe endpoint does (sections 12 and 13), so for now set `Payment__Stripe__WebhookSecret=whsec_placeholder` (any non-blank value passes `seal-secrets.sh`); webhook calls fail signature checks until you replace it in section 12. Fulfillment: Shippo token and a webhook path secret (`openssl rand -hex 24`). Notification: Resend key and `Email__From` on your verified domain. Identity: Google OAuth client id. Gateway: `Gateway__AllowedOrigins__0=https://<domain>`; `TrustedProxies` stays the k3s pod network `10.42.0.0/16`.
 - `data.env` holds the values no service owns: the Inventory owner role password, the RabbitMQ `admin` and `keda` passwords, the Erlang cookie, the backups IAM key, the GHCR pull user and token, the Grafana admin password. Create the GHCR token as a classic personal access token with `read:packages` (fine-grained tokens do not support packages).
@@ -232,9 +232,7 @@ git status --short deploy/k8s/base      # the sealed-secret.yaml files and the d
 git add deploy/k8s/base && git commit -m "chore(deploy): sealed secrets"     # push in section 13
 ```
 
-`seal-secrets.sh` seals everything before writing anything. It refuses, naming the file and key: a blank value, a `<password>`-shaped password, a `Database` Username other than the expected role, a RabbitMQ user missing from `deploy/k8s/base/data/rabbitmq/permissions.json`. It writes `Secret` objects: `<svc>-env` (nine), `pg-role-<svc>` (and `pg-role-inventory-app`), `rabbitmq-definitions`, `rabbitmq-erlang-cookie`, `keda-rabbitmq`, `migrate-credentials`, `cnpg-backup-s3`, `ghcr-pull`, `grafana-admin`. Every committed SealedSecret starts with the annotation `bloom.dev/placeholder: "true"`; sealing replaces the file and drops it. **Deploys are blocked while any file still carries the marker**, so all of them, including `ghcr-pull`, must be sealed. (If you make the GHCR packages public, still seal `ghcr-pull` with any valid user and token.)
-
-`--plain-out DIR` writes the **unsealed** Secrets as plaintext JSON to `DIR` for debugging; delete the directory immediately after use.
+`seal-secrets.sh` seals everything before writing anything. It refuses, naming the file and key: a blank value, any value still containing a `<placeholder>` token such as `<domain>` or `<bucket>` (a real value like `Bloom <no-reply@shop.example.org>` passes), a `<password>`-shaped password, a `Database` Username other than the expected role, a RabbitMQ user missing from `deploy/k8s/base/data/rabbitmq/permissions.json`. It writes `Secret` objects: `<svc>-env` (nine), `pg-role-<svc>` (and `pg-role-inventory-app`), `rabbitmq-definitions`, `rabbitmq-erlang-cookie`, `keda-rabbitmq`, `migrate-credentials`, `cnpg-backup-s3`, `ghcr-pull`, `grafana-admin`. Every committed SealedSecret starts with the annotation `bloom.dev/placeholder: "true"`; sealing replaces the file and drops it. **Deploys are blocked while any file still carries the marker**, so all of them, including `ghcr-pull`, must be sealed. (If you make the GHCR packages public, still seal `ghcr-pull` with any valid user and token.)
 
 ### RabbitMQ permissions (what `permissions.json` encodes)
 
@@ -462,6 +460,6 @@ No node-failure survival (one node, one EBS volume); no Postgres replica (1 inst
 - **Redis Sentinel failover on `ha`:** clients use `<svc>-redis-sentinel:26379,serviceName=<svc>-redis` and the Sentinels announce hostnames; exercise one failover (section 13).
 - **Linkerd on `ha`:** the inbound proxy port 4143 is opened in the NetworkPolicies and kubelet probe authorization on Server-selected pods is assumed; confirm with `linkerd check --proxy` and the pod probes. ingress-nginx is **not meshed**: the gateway's allow rule is a `NetworkAuthentication` for 0.0.0.0/0 (the NetworkPolicy still pins the source to the `ingress-nginx` namespace). The identity issuer certificate expires after one year (section 6).
 - **Never exercised on a real cluster:** `kubeseal` output, RabbitMQ booting from the generated `definitions.json`, the Redis/Sentinel start scripts, the Linkerd policies.
-- **Backups:** the `ObjectStore` has no retention policy (the bucket grows until you add one); CNPG also creates an unused empty `app` database (there is no `bootstrap.initdb`).
+- **Backups:** CNPG creates an unused empty `app` database (there is no `bootstrap.initdb`).
 - **RabbitMQ permissions are broader than "own only":** each service user has `configure` on the foreign exchanges it declares and `write` on `amq.default` (the code's declares and the retry/DLQ publishes need both).
 - **`ha` control plane:** the CI kubeconfig points at node 1's address; if node 1 is down the pods keep running but CI cannot deploy until you point `KUBECONFIG_B64` at another server.

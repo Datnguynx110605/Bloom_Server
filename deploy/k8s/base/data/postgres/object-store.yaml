@@ -4,6 +4,8 @@ kind: ObjectStore
 metadata:
   name: bloom-pg-backups
 spec:
+  # Base backups and the WAL they need are kept 30 days (plugin-barman-cloud retentionPolicy; the docs name no backup retention, so 30d is the owner's call to change).
+  retentionPolicy: 30d
   configuration:
     destinationPath: s3://bloom-pg-backups/
     s3Credentials:

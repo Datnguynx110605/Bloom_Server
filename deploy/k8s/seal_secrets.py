@@ -18,6 +18,7 @@ PERMISSIONS = "deploy/k8s/base/data/rabbitmq/permissions.json"
 ADMIN = {"tags": "administrator", "configure": ".*", "write": ".*", "read": ".*"}
 # Npgsql key synonyms (case and spaces ignored).
 USER_KEYS, PASSWORD_KEYS = {"username", "userid", "uid"}, {"password", "pwd"}
+PLACEHOLDER = re.compile(r"<[a-z][a-z0-9-]*>")  # <domain>, <bucket>, <region>...: never a real value; `Bloom <no-reply@x.com>` has no such token
 CONN_PAIR = re.compile(r"""\s*([^=;]+?)\s*=\s*(?:'((?:[^']|'')*)'|"((?:[^"]|"")*)"|([^;]*?))\s*(?:;|$)""")
 
 
@@ -86,6 +87,8 @@ def load_env(root: Path, rel: str, example_rel: str) -> dict:
     for key, value in env.items():
         if not value:  # never seal an empty value
             raise Refusal(f"{rel}: {key} is blank")
+        if PLACEHOLDER.search(value):
+            raise Refusal(f"{rel}: {key} still contains a <placeholder>")
     return env
 
 
@@ -96,10 +99,12 @@ def creds(parse, env: dict, key: str, rel: str) -> tuple:
         raise Refusal(f"{rel}: {key}: {e}")
 
 
-def secret(name: str, data: dict, type_: str = "") -> dict:
+def secret(name: str, data: dict, type_: str = "", labels: dict = None) -> dict:
     s = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": name, "namespace": NAMESPACE}, "stringData": data}
     if type_:
         s["type"] = type_
+    if labels:
+        s["metadata"]["labels"] = labels  # kubeseal copies it into the SealedSecret template
     return s
 
 
@@ -137,7 +142,8 @@ def build_secrets(repo_root: Path) -> list:
     definitions = {"vhosts": [{"name": "/"}], "users": users, "permissions": permissions}
     auth = base64.b64encode(f"{data['GHCR_USERNAME']}:{data['GHCR_PULL_TOKEN']}".encode()).decode()
     docker = {"auths": {"ghcr.io": {"username": data["GHCR_USERNAME"], "password": data["GHCR_PULL_TOKEN"], "auth": auth}}}
-    out += [secret("pg-role-" + role.replace("_", "-"), {"username": role, "password": pw}, "kubernetes.io/basic-auth")
+    # cnpg.io/reload: CNPG applies a changed role password at once only from Secrets carrying it
+    out += [secret("pg-role-" + role.replace("_", "-"), {"username": role, "password": pw}, "kubernetes.io/basic-auth", {"cnpg.io/reload": "true"})
             for role, pw in dict(roles).items()]
     out += [
         secret("rabbitmq-definitions", {"definitions.json": json.dumps(definitions, indent=2)}),
@@ -172,20 +178,11 @@ def kubeseal(secret_json: str, cert) -> str:
 def main(argv: list) -> int:
     ap = argparse.ArgumentParser(description="Seal src/<Service>/.env and deploy/k8s/data.env into the SealedSecret files under deploy/k8s/base.")
     ap.add_argument("--cert", help="kubeseal public certificate (default: kubeseal fetches it from the cluster)")
-    ap.add_argument("--plain-out", metavar="DIR", help="write the UNSEALED Secret JSON to DIR instead of sealing; DIR then holds plaintext secrets, delete it after use")
     ap.add_argument("--repo-root", default=str(Path(__file__).resolve().parents[2]), help="internal (tests): repository root to read and write")
     args = ap.parse_args(argv)
     root = Path(args.repo_root)
     try:
         secrets = build_secrets(root)
-        if args.plain_out:
-            out = Path(args.plain_out)
-            out.mkdir(mode=0o700, parents=True, exist_ok=True)
-            for s in secrets:
-                f = out / f"{s['metadata']['name']}.json"
-                f.touch(mode=0o600)
-                f.write_text(json.dumps(s, indent=2))
-            return 0
         targets = {s["metadata"]["name"]: target_path(root, s["metadata"]["name"]) for s in secrets}
         for t in targets.values():
             if not t.is_file():

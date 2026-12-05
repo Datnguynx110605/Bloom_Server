@@ -18,6 +18,7 @@ import seal_secrets as ss
 REPO = Path(__file__).resolve().parents[2]
 PEM = "-----BEGIN PRIVATE KEY-----\\nAAA\\n-----END PRIVATE KEY-----"
 KEY_LINE = re.compile(r"^([A-Za-z_]\w*)=(.*)$")
+ANGLE = re.compile(r"<[a-z][a-z0-9-]*>")
 
 
 def raw_pw(svc):  # carries @ : / ; so the quoting and percent-encoding paths run
@@ -35,7 +36,7 @@ def fill(svc, line):
         return f"{key}={value.replace('<password>', quote(raw_pw(svc), safe=''))}"
     if not value:
         return f'{key}="{PEM}"' if key.endswith("PrivateKeyPem") else f"{key}=v-{key}"
-    return f"{key}={value.replace('<domain>', 'example.com')}"
+    return f"{key}={ANGLE.sub('v', value.replace('<domain>', 'example.com'))}"
 
 
 def make_repo(root):
@@ -59,7 +60,6 @@ class SealSecretsTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name) / "repo"
         make_repo(self.root)
-        self.out = Path(self._tmp.name) / "plain"
 
     def run_main(self, *extra):
         err = io.StringIO()
@@ -68,9 +68,12 @@ class SealSecretsTest(unittest.TestCase):
         return code, err.getvalue()
 
     def plain(self):
-        code, err = self.run_main("--plain-out", str(self.out))
-        self.assertEqual(code, 0, err)
-        return {p.stem: json.loads(p.read_text()) for p in self.out.glob("*.json")}
+        return {s["metadata"]["name"]: s for s in ss.build_secrets(self.root)}
+
+    def refused(self):
+        with self.assertRaises(ss.Refusal) as cm:
+            ss.build_secrets(self.root)
+        return str(cm.exception)
 
     def test_pem_newlines_expanded(self):
         value = ss.parse_env(f'K__PrivateKeyPem="{PEM}"')["K__PrivateKeyPem"]
@@ -91,24 +94,16 @@ class SealSecretsTest(unittest.TestCase):
     def test_blank_secret_refused(self):
         env = self.root / "src/Payment/.env"
         env.write_text(re.sub(r"(?m)^Payment__Stripe__ApiKey=.*$", "Payment__Stripe__ApiKey=", env.read_text()))
-        code, err = self.run_main("--plain-out", str(self.out))
-        self.assertEqual(code, 1)
-        self.assertIn("Payment__Stripe__ApiKey", err)
-        self.assertFalse(self.out.exists())
+        self.assertIn("Payment__Stripe__ApiKey", self.refused())
 
     def test_missing_key_refused(self):
         env = self.root / "src/Launch/.env"
         env.write_text(re.sub(r"(?m)^Launch__PassKeys__0__Key=.*\n", "", env.read_text()))
-        code, err = self.run_main("--plain-out", str(self.out))
-        self.assertEqual(code, 1)
-        self.assertIn("Launch__PassKeys__0__Key", err)
+        self.assertIn("Launch__PassKeys__0__Key", self.refused())
 
     def test_missing_env_file_refused(self):
         (self.root / "src/Order/.env").unlink()
-        code, err = self.run_main("--plain-out", str(self.out))
-        self.assertEqual(code, 1)
-        self.assertIn("src/Order/.env", err)
-        self.assertFalse(self.out.exists())
+        self.assertIn("src/Order/.env", self.refused())
 
     def test_each_service_secret_isolated(self):
         secrets = self.plain()
@@ -179,10 +174,34 @@ class SealSecretsTest(unittest.TestCase):
             name = s["metadata"]["name"]
             self.assertIn(f"  name: {name}\n", ss.target_path(REPO, name).read_text(), name)
 
-    def test_plain_out_never_calls_kubeseal(self):
-        with mock.patch.object(ss.subprocess, "run") as run:
-            self.plain()
-        run.assert_not_called()
+    def test_other_angle_placeholders_refused(self):
+        for rel, key, token in (("src/Catalog/.env", "Catalog__Storage__Bucket", "<bucket>"), ("src/Catalog/.env", "Catalog__Storage__Region", "<region>"),
+                                ("src/Fulfillment/.env", "Fulfillment__Warehouse__Street1", "<street>"), ("src/Gateway/.env", "Gateway__AllowedOrigins__0", "https://<domain>")):
+            with self.subTest(key):
+                env = self.root / rel
+                original = env.read_text()
+                env.write_text(re.sub(rf"(?m)^{key}=.*$", f"{key}={token}", original))
+                err = self.refused()
+                self.assertIn(rel, err)
+                self.assertIn(key, err)
+                env.write_text(original)
+        data = self.root / "deploy/k8s/data.env"
+        data.write_text(data.read_text().replace("GHCR_USERNAME=d-GHCR_USERNAME", "GHCR_USERNAME=<owner>"))
+        self.assertIn("GHCR_USERNAME", self.refused())
+
+    def test_real_values_with_angle_brackets_pass(self):
+        env = self.root / "src/Notification/.env"
+        env.write_text(re.sub(r"(?m)^Notification__Email__From=.*$", "Notification__Email__From=Bloom <no-reply@shop.example.org>", env.read_text()))
+        self.assertEqual(self.plain()["notification-env"]["stringData"]["Notification__Email__From"], "Bloom <no-reply@shop.example.org>")
+
+    def test_role_secrets_reload_on_change(self):
+        # CNPG applies a changed password at once only for Secrets labelled cnpg.io/reload (1.30 docs: declarative role management)
+        roles = {n: s for n, s in self.plain().items() if n.startswith("pg-role-")}
+        self.assertEqual(len(roles), 9)
+        for name, s in roles.items():
+            self.assertEqual(s["metadata"].get("labels"), {"cnpg.io/reload": "true"}, name)
+            self.assertIn('cnpg.io/reload: "true"', ss.target_path(REPO, name).read_text(), name)  # the committed placeholder agrees
+        self.assertNotIn("labels", self.plain()["order-env"]["metadata"])
 
     def stage_placeholders(self, text=None):
         for s in ss.build_secrets(self.root):
