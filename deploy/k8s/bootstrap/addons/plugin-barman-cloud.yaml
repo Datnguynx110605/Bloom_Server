@@ -1,0 +1,13 @@
+# Postgres backups go through this plugin (base/data/postgres/object-store.yaml, R5). It must sit in the operator's namespace and
+# needs cert-manager (mutual TLS to the operator), so it is listed after cert-manager and cloudnative-pg; until both are up the
+# chart install fails and k3s's helm controller retries it.
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: plugin-barman-cloud
+  namespace: kube-system
+spec:
+  repo: https://cloudnative-pg.github.io/charts
+  chart: plugin-barman-cloud
+  version: 0.9.0
+  targetNamespace: cnpg-system

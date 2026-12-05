@@ -461,6 +461,34 @@ class Overlays(unittest.TestCase):
                 tm.assert_migrate_unmeshed([{**job, "spec": {"template": {"metadata": {"annotations": annotations}, "spec": {"containers": []}}}}], "migrate")
 
 
+class CiRoleCoverage(unittest.TestCase):
+    """bootstrap/ci-rbac.yaml must hold every verb the deploy needs on every rendered kind (and what rendered Roles grant)."""
+
+    def role(self, rules):
+        extras = [self.full([""], ["configmaps", "pods", "pods/log"]), self.full(["batch"], ["jobs"])]  # always needed, not under test
+        return [{"kind": "Role", "metadata": {"name": "ci-deployer"}, "rules": rules + extras}]
+
+    def full(self, groups, resources):
+        return {"apiGroups": groups, "resources": resources, "verbs": ["get", "list", "watch", "create", "update", "patch", "delete"]}
+
+    def test_full_rules_cover_a_rendered_kind(self):
+        rendered = [{"kind": "Deployment", "apiVersion": "apps/v1", "metadata": {"name": "x"}}]
+        tm.assert_ci_role_covers(self.role([self.full(["apps"], ["deployments"])]), rendered)
+
+    def test_missing_kind_fails(self):
+        rendered = [{"kind": "Pooler", "apiVersion": "postgresql.cnpg.io/v1", "metadata": {"name": "x"}}]
+        with self.assertRaisesRegex(AssertionError, "poolers"):
+            tm.assert_ci_role_covers(self.role([self.full(["apps"], ["deployments"])]), rendered)
+
+    def test_rendered_role_grants_must_be_held(self):
+        rendered = [{"kind": "Role", "apiVersion": "rbac.authorization.k8s.io/v1", "metadata": {"name": "x"},
+                     "rules": [{"apiGroups": [""], "resources": ["endpoints"], "verbs": ["get"]}]}]
+        rules = [self.full(["rbac.authorization.k8s.io"], ["roles"])]
+        with self.assertRaisesRegex(AssertionError, "endpoints"):
+            tm.assert_ci_role_covers(self.role(rules), rendered)
+        tm.assert_ci_role_covers(self.role(rules + [{"apiGroups": [""], "resources": ["endpoints"], "verbs": ["get"]}]), rendered)
+
+
 class SingleConfigCopies(unittest.TestCase):
     """overlays/single repeats the Loki and Tempo configs to change one retention line; they must not drift from base."""
 

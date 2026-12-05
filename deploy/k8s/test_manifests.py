@@ -544,6 +544,38 @@ def assert_migrate_unmeshed(docs, profile):
     assert _pod_annotations(job).get("linkerd.io/inject") == "disabled", "Job migrate: pod template needs linkerd.io/inject: disabled"
 
 
+def plural(kind: str) -> str:
+    low = kind.lower()
+    return low[:-1] + "ies" if low.endswith("y") else low + ("es" if low.endswith("s") else "s")
+
+
+# kubectl needs these beyond the rendered kinds: deploy-state, migrate failure logs.
+CI_EXTRA_NEEDS = [("", "configmaps", {"get", "create", "patch"}), ("", "pods", {"get", "list"}), ("", "pods/log", {"get"}), ("batch", "jobs", {"get", "list", "watch", "delete"})]
+CI_APPLY_VERBS = {"get", "list", "watch", "create", "update", "patch", "delete"}
+
+
+def assert_ci_role_covers(docs, rendered):
+    """docs = rendered bootstrap/, rendered = overlays and migrate/ together. Role ci-deployer must hold every verb needed
+    on every namespaced kind they contain, plus what any rendered Role grants (Kubernetes' escalation check)."""
+    role = next(d for d in by_kind(docs, "Role") if meta_name(d) == "ci-deployer")
+    held = {}
+    for rule in role["rules"]:
+        for g in rule["apiGroups"]:
+            for r in rule["resources"]:
+                held.setdefault((g, r), set()).update(rule["verbs"])
+    need = {(g, r): set(v) for g, r, v in CI_EXTRA_NEEDS}
+    for d in rendered:
+        if d["kind"] in CLUSTER_SCOPED:
+            continue
+        need.setdefault((d["apiVersion"].rpartition("/")[0], plural(d["kind"])), set()).update(CI_APPLY_VERBS)
+        for rule in d.get("rules", []) if d["kind"] == "Role" else []:
+            for g in rule["apiGroups"]:
+                for r in rule["resources"]:
+                    need.setdefault((g, r), set()).update(rule["verbs"])
+    gaps = [f"{g or 'core'}/{r}: {sorted(v - held.get((g, r), set()))}" for (g, r), v in sorted(need.items()) if v - held.get((g, r), set())]
+    assert not gaps, f"Role ci-deployer lacks: {'; '.join(gaps)}"
+
+
 ASSERTIONS = [
     assert_each_service_has_api_and_worker,
     assert_env_from_own_secret_only,
@@ -574,12 +606,14 @@ ASSERTIONS = [
 MIGRATE_ASSERTIONS = [assert_migrate_direct, assert_migrate_unmeshed, assert_resources_set, assert_namespace_bloom]
 
 
-def main(profile, path) -> int:
+def main(profile, path, *rendered) -> int:
     docs = load(path)
     failed = 0
-    for check in MIGRATE_ASSERTIONS if profile == "migrate" else ASSERTIONS:
+    # profile "bootstrap": `rendered` are the other render files (overlays, migrate) the CI Role has to cover.
+    checks = {"migrate": MIGRATE_ASSERTIONS, "bootstrap": [assert_ci_role_covers]}.get(profile, ASSERTIONS)
+    for check in checks:
         try:
-            check(docs, profile)
+            check(docs, [d for r in rendered for d in load(r)]) if profile == "bootstrap" else check(docs, profile)
             print(f"ok   {profile}: {check.__name__}")
         except AssertionError as e:
             failed += 1
@@ -588,6 +622,6 @@ def main(profile, path) -> int:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit("usage: test_manifests.py <profile> <render.jsonl>")
-    sys.exit(main(sys.argv[1], sys.argv[2]))
+    if len(sys.argv) < 3:
+        sys.exit("usage: test_manifests.py <profile> <render.jsonl> [other render.jsonl ...]")
+    sys.exit(main(*sys.argv[1:]))

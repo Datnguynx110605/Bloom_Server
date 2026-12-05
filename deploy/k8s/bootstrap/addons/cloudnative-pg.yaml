@@ -1,0 +1,12 @@
+# Chart 0.28.3 = operator 1.29.1 (>= 1.26 for the Database CRD, supports Kubernetes 1.33).
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: cloudnative-pg
+  namespace: kube-system
+spec:
+  repo: https://cloudnative-pg.github.io/charts
+  chart: cloudnative-pg
+  version: 0.28.3
+  targetNamespace: cnpg-system
+  createNamespace: true
