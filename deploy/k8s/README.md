@@ -221,7 +221,7 @@ Rules (the generation command sits next to each variable in the `.env.example`):
 - `Identity__DataProtection__Certificate`: base64 PKCS#12 with a private key and no password.
 - **Passwords you invent here are the real ones.** Generate each with `openssl rand -hex 24`. A service's `Database` password becomes its Postgres role password, and its `RabbitMq` password becomes its RabbitMQ user password (percent-encode special characters in the URI; hex needs none). (The comments in the per-service `.env.example` files say these passwords are in `data.env`; they are not: only the values listed under `data.env` below are.) The `Database` username must be the service name, except Inventory, which must use `inventory_app`.
 - `Maximum Pool Size` is already set to the Pooler's budget (launch 40, order 40, the other six 15; sum 170 of Postgres `max_connections` 200). Do not change it without changing the matching `default_pool_size` in `deploy/k8s/base/data/postgres/poolers.yaml`.
-- Catalog: the images bucket, its region and the `bloom-catalog-images` key. Payment: Stripe key and the webhook signing secret (section 12). Fulfillment: Shippo token and a webhook path secret (`openssl rand -hex 24`). Notification: Resend key and `Email__From` on your verified domain. Identity: Google OAuth client id. Gateway: `Gateway__AllowedOrigins__0=https://<domain>`; `TrustedProxies` stays the k3s pod network `10.42.0.0/16`.
+- Catalog: the images bucket, its region and the `bloom-catalog-images` key. Payment: Stripe key and the webhook signing secret. The `whsec_` secret does not exist until the Stripe endpoint does (sections 12 and 13), so for now set `Payment__Stripe__WebhookSecret=whsec_placeholder` (any non-blank value passes `seal-secrets.sh`); webhook calls fail signature checks until you replace it in section 12. Fulfillment: Shippo token and a webhook path secret (`openssl rand -hex 24`). Notification: Resend key and `Email__From` on your verified domain. Identity: Google OAuth client id. Gateway: `Gateway__AllowedOrigins__0=https://<domain>`; `TrustedProxies` stays the k3s pod network `10.42.0.0/16`.
 - `data.env` holds the values no service owns: the Inventory owner role password, the RabbitMQ `admin` and `keda` passwords, the Erlang cookie, the backups IAM key, the GHCR pull user and token, the Grafana admin password. Create the GHCR token as a classic personal access token with `read:packages` (fine-grained tokens do not support packages).
 
 Seal:
@@ -288,10 +288,14 @@ gh variable set BLOOM_PROFILE --body single
 
 | Provider | Endpoint | Secret |
 |---|---|---|
-| Stripe | `https://api.<domain>/webhooks/stripe` | Create the endpoint in the Stripe dashboard (events as listed in 04-payment LLD); copy its signing secret (`whsec_...`) into `Payment__Stripe__WebhookSecret`, then re-seal. |
+| Stripe | `https://api.<domain>/webhooks/stripe` | Create the endpoint in the Stripe dashboard (events as listed in 04-payment LLD); copy its signing secret (`whsec_...`) and follow the steps below. |
 | Shippo | `https://api.<domain>/webhooks/shippo/<secret>` | `<secret>` is `Fulfillment__Shippo__WebhookSecret`: generate it first (`openssl rand -hex 24`), put it in the env file, use the same string in the URL. |
 
-Create the Stripe endpoint after DNS and the certificate work (section 13), because Stripe needs a reachable HTTPS URL; seal and deploy again afterwards (rotation, section 14).
+Create the Stripe endpoint after DNS and the certificate work (section 13), because Stripe needs a reachable HTTPS URL; replace the temporary value afterwards:
+
+1. Put the real `whsec_...` in `src/Payment/.env` as `Payment__Stripe__WebhookSecret`.
+2. Run `deploy/k8s/seal-secrets.sh`, then commit `deploy/k8s/base` (sealing rewrites every sealed secret; the payment one carries the change) and push to `main`; the deploy applies the new `payment-env`.
+3. Restart the payment pods. A push that changes only a sealed secret builds nothing, and pods read secrets only at start (section 14), so CI does not restart them: `kubectl -n bloom rollout restart deployment/payment-api deployment/payment-worker` (both read `payment-env`).
 
 ## 13. First deploy
 
