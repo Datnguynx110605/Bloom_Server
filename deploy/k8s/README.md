@@ -315,7 +315,7 @@ Prerequisites done: sections 2 to 11, all secrets sealed and pushed (`python3 -I
    kubectl -n bloom get certificate                             # api-tls Ready once DNS resolves (section 9)
    ```
 
-   On `ha`, gateway-api and launch-api have no `spec.replicas` (the HPA owns it): the first apply starts one pod each until the HPA raises them to 2.
+   On `ha`, gateway-api and launch-api have no `spec.replicas` (the HPA owns it) and neither do the nine workers (KEDA owns it): the first apply starts one pod each until the HPA raises the two APIs to 2.
 
 2. **Let CI do the rest.** Push your local commits to `main` (the site values and the sealed secrets). When `ci` succeeds, `deploy` runs: with no `deploy-state` ConfigMap it builds all nine services, builds and runs `bloom-migrate` (the Job `migrate`, applied from `deploy/k8s/migrate/`, waited 10 minutes), applies the overlay with the new image tags, waits for every rollout, then records the deployed commit in the ConfigMap `deploy-state`. Because of the placeholder check it stops before building if any SealedSecret is unsealed. A failed migration makes the run wait the full 10 minutes before it fails; nothing is deployed in that case (`kubectl -n bloom logs job/migrate`).
 
@@ -427,7 +427,7 @@ Switching back is not covered: `ha` to `single` would drop quorum members and th
 
 ### Per-pod memory and CPU budget
 
-Memory per pod, request / limit, as rendered by `kubectl kustomize deploy/k8s/overlays/<profile>`; totals are the sums `deploy/k8s/test_manifests.py` computes (Deployments, StatefulSets, CNPG instances and Poolers; the transient `migrate` Job, 128 / 384 MiB, is excluded).
+Memory per pod, request / limit, as rendered by `kubectl kustomize deploy/k8s/overlays/<profile>`; totals are the sums `deploy/k8s/test_manifests.py` computes (Deployments, StatefulSets with their Linkerd proxy request on `ha`, CNPG instances and Poolers; the transient `migrate` Job, 128 / 384 MiB, is excluded).
 
 | Pod | `single` replicas | `ha` replicas | Request | Limit |
 |---|---|---|---|---|
@@ -440,12 +440,13 @@ Memory per pod, request / limit, as rendered by `kubectl kustomize deploy/k8s/ov
 | `launch-redis` | 1 | 2 | 64 MiB | 256 MiB |
 | the other 6 `<svc>-redis` (identity, catalog, inventory, order, fulfillment, notification) | 1 each | 1 each | 32 MiB | 128 MiB |
 | `gateway-redis-sentinel`, `launch-redis-sentinel` | none | 3 each | 16 MiB | 64 MiB |
+| `linkerd-proxy` sidecar (every `<svc>-api` and `<svc>-worker` pod, annotated requests only) | none | 1 per pod (20 at baseline) | 20 MiB | none |
 | `prometheus`, `loki`, `tempo` | 1 each | 1 each | 256 MiB | 512 MiB |
 | `grafana`, `otel-collector` | 1 each | 1 each | 128 MiB | 256 MiB |
-| **Total** | | | **single 6368 MiB = 6.22 GiB** / **ha 9504 MiB = 9.28 GiB** | **single 11136 MiB = 10.88 GiB** / **ha 16128 MiB = 15.75 GiB** |
+| **Total** | | | **single 6368 MiB = 6.22 GiB** / **ha 9904 MiB = 9.67 GiB** | **single 11136 MiB = 10.88 GiB** / **ha 16128 MiB = 15.75 GiB** |
 
 - `single`: 6.22 GiB requests and 10.88 GiB limits on 16 GB (the test caps are 12 and 14 GiB). CPU requests total 2.65 vCPU of 4. k3s, the cluster add-ons and the CNPG sidecars are not in these numbers.
-- `ha`: 9.28 GiB requests on 3x 8 GB (the test cap is 17 GiB of requests), CPU requests 3.71 vCPU of 6. At full scale-out (every API HPA at 6 and every worker KEDA at 4) the rendered requests become 14.2 GiB. Not in the render: Linkerd proxies (about 20-40 MiB each, roughly 0.5-0.8 GiB for the 18 baseline service pods, more when scaled out) and the Linkerd control plane (about 250-400 MiB); with the add-ons that is an estimate of 11-12 GiB at baseline. If real use shows the nodes too tight (`kubectl top nodes`), raise the instance size (t3.xlarge); the `ha` topology is never trimmed.
+- `ha`: 9.67 GiB requests on 3x 8 GB (the test cap is 17 GiB of requests), CPU requests 3.91 vCPU of 6 (both include a 20 MiB / 10m request on every proxy; the proxies have no limit, so the limits total is unchanged). At full scale-out (every API HPA at 6 and every worker KEDA at 4) the rendered requests become 15.2 GiB. Not in the render: what the proxies use above their request (about 20-40 MiB each) and the Linkerd control plane (about 250-400 MiB); with the add-ons that is an estimate of 11-12 GiB at baseline. If real use shows the nodes too tight (`kubectl top nodes`), raise the instance size (t3.xlarge); the `ha` topology is never trimmed.
 - Postgres: `max_connections` 200; Pooler budgets (default_pool_size, transaction mode, one instance each) launch 40, order 40, the other six 15 (170 in total, at most 180 allowed); the app's `Maximum Pool Size` equals the Pooler's. A second Pooler instance would double that service's server connections, so instances stay 1.
 
 ### What `single` gives up (spec 6.7)
@@ -454,6 +455,7 @@ No node-failure survival (one node, one EBS volume); no Postgres replica (1 inst
 
 ### Known limits (verify on first deploy)
 
+- **Linkerd control plane is a single replica on `ha`** (`linkerd install` without its HA values): while it is down, meshed pods keep serving but new pods cannot be injected or authorised.
 - **Containers run as root.** The current `deploy/docker/Dockerfile` has no `USER`; nothing in the manifests changes that.
 - **Kubelet probes vs default-deny NetworkPolicies** on k3s's policy controller: unverified on a real cluster (section 13 step 3 says what a failure looks like).
 - **KEDA reads queue lengths over HTTP with the default vhost**: the host in Secret `keda-rabbitmq` ends in `/`; confirm the ScaledObjects report READY on `ha`.

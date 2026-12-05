@@ -324,17 +324,16 @@ def assert_observability_present(docs, profile):
 
 
 def assert_scaledobjects(docs, profile):
-    """Profile ha only: single drops the ScaledObjects (Task 6)."""
-    if profile != "ha":
-        return
-    workers = {meta_name(d) for d in by_kind(docs, "Deployment") if d["metadata"].get("labels", {}).get(COMPONENT) == "worker"}
+    """ha scales workers with KEDA; single renders none (spec 6.7)."""
+    workers = {meta_name(d): d for d in by_kind(docs, "Deployment") if d["metadata"].get("labels", {}).get(COMPONENT) == "worker"}
     scaled = by_kind(docs, "ScaledObject")
-    assert scaled, "no ScaledObjects"
+    assert scaled or profile == "single", "no ScaledObjects"
     for so in scaled:
         where = f"ScaledObject/{meta_name(so)}"
         target = so["spec"]["scaleTargetRef"]["name"]
         assert target in workers and re.fullmatch(r"[a-z]+-worker", target), f"{where}: target {target!r} is not a <svc>-worker Deployment"
         assert so["spec"].get("minReplicaCount", 0) >= 1, f"{where}: minReplicaCount < 1 or omitted (KEDA defaults to 0; workers run the outbox relay)"
+        assert "replicas" not in workers[target]["spec"], f"{where}: Deployment/{target} sets spec.replicas (KEDA owns it; a deploy would reset the scale-out)"
         triggers = so["spec"].get("triggers", [])
         assert triggers, f"{where}: no triggers"
         for t in triggers:
@@ -369,12 +368,19 @@ RETENTION = {"single": ("3d", "72h", "24h"), "ha": ("15d", "7d", "72h")}  # Prom
 
 
 def assert_retention(docs, profile):
-    (prom,) = [d for d in by_kind(docs, "StatefulSet") if meta_name(d) == "prometheus"]
+    """Prometheus takes retention from an arg; Loki and Tempo expand an env var in their config (-config.expand-env), set per overlay."""
+    sets = {meta_name(d): containers(d)[0] for d in by_kind(docs, "StatefulSet")}
     maps = {meta_name(c): c.get("data", {}) for c in by_kind(docs, "ConfigMap")}
+
+    def env(name, var, cm, key, setting):
+        assert "-config.expand-env=true" in sets[name].get("args", []), f"{name}: needs -config.expand-env=true"
+        assert re.findall(rf"^\s*{setting}: (\S+)$", maps[cm][key], re.M) == ["${" + var + "}"], f"{cm}: {setting} must be ${{{var}}}"
+        return [e["value"] for e in sets[name].get("env", []) if e["name"] == var]
+
     got = (
-        [a.split("=", 1)[1] for a in containers(prom)[0].get("args", []) if a.startswith("--storage.tsdb.retention.time=")],
-        re.findall(r"^\s*retention_period: (\S+)$", maps["loki-config"]["loki.yaml"], re.M),
-        re.findall(r"^\s*block_retention: (\S+)$", maps["tempo-config"]["tempo.yaml"], re.M),
+        [a.split("=", 1)[1] for a in sets["prometheus"].get("args", []) if a.startswith("--storage.tsdb.retention.time=")],
+        env("loki", "LOKI_RETENTION_PERIOD", "loki-config", "loki.yaml", "retention_period"),
+        env("tempo", "TEMPO_BLOCK_RETENTION", "tempo-config", "tempo.yaml", "block_retention"),
     )
     assert got == tuple([v] for v in RETENTION[profile]), f"{profile}: retention (prometheus, loki, tempo) is {got}, want {RETENTION[profile]}"
 
@@ -385,7 +391,8 @@ def _mib(q) -> float:
     return float(m[1]) * {"Ki": 1 / 1024, None: 1 / 1048576, "Mi": 1, "Gi": 1024}[m[2]]
 
 
-# (requests, limits) caps in GiB, spec 6.7 / 6.8. Linkerd sidecars and cluster add-ons are not in the render.
+PROXY_CPU, PROXY_MEMORY = "config.linkerd.io/proxy-cpu-request", "config.linkerd.io/proxy-memory-request"
+# (requests, limits) caps in GiB, spec 6.7 / 6.8. Linkerd proxies count at their memory request (they have no limit); cluster add-ons are not in the render.
 MEMORY_GIB = {"single": (12, 14), "ha": (17, None)}
 
 
@@ -394,14 +401,14 @@ def _pod_memory(docs) -> tuple[float, float]:
     hpa_min = {h["spec"]["scaleTargetRef"]["name"]: h["spec"].get("minReplicas", 1) for h in by_kind(docs, "HorizontalPodAutoscaler")}
     req = lim = 0.0
 
-    def add(count, cs):
+    def add(count, cs, proxy="0"):
         nonlocal req, lim
-        req += count * sum(_mib(c["resources"]["requests"]["memory"]) for c in cs)
+        req += count * (sum(_mib(c["resources"]["requests"]["memory"]) for c in cs) + _mib(proxy))
         lim += count * sum(_mib(c["resources"]["limits"]["memory"]) for c in cs)
 
     for kind in ("Deployment", "StatefulSet"):
         for d in by_kind(docs, kind):
-            add(d["spec"].get("replicas", hpa_min.get(meta_name(d), 1)), pod_spec(d)["containers"])
+            add(d["spec"].get("replicas", hpa_min.get(meta_name(d), 1)), pod_spec(d)["containers"], _pod_annotations(d).get(PROXY_MEMORY, "0"))
     for d in by_kind(docs, "Cluster"):
         add(d["spec"]["instances"], [{"resources": d["spec"]["resources"]}])
     for d in by_kind(docs, "Pooler"):
@@ -542,6 +549,9 @@ def assert_linkerd_scope(docs, profile):
             service = d["spec"]["template"]["metadata"]["labels"].get(COMPONENT) in ("api", "worker")
             got, want = _pod_annotations(d).get("linkerd.io/inject"), (None if service else "disabled")
             assert got == want, f"{kind}/{meta_name(d)}: linkerd.io/inject {got!r}, want {want!r}"
+            if service:  # without a CPU request on the proxy, the HPA's CPU utilisation is undefined ("missing request for cpu")
+                missing = {PROXY_CPU, PROXY_MEMORY} - set(_pod_annotations(d))
+                assert not missing, f"{kind}/{meta_name(d)}: meshed pod lacks {sorted(missing)}"
     for d in by_kind(docs, "Cluster"):
         got = d["spec"].get("inheritedMetadata", {}).get("annotations", {}).get("linkerd.io/inject")
         assert got == "disabled", f"Cluster/{meta_name(d)}: inheritedMetadata linkerd.io/inject {got!r}, want 'disabled'"

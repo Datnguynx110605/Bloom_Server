@@ -1,5 +1,5 @@
 # Ported from deploy/compose/loki.yaml plus a compactor block: Loki applies retention_period only when the compactor has retention_enabled.
-# Task 6 patches limits_config.retention_period (single: 72h).
+# retention_period comes from LOKI_RETENTION_PERIOD (-config.expand-env, drone/envsubst; Loki 3.5.7 pkg/util/cfg); overlays/single sets 72h.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -43,7 +43,7 @@ data:
 
     limits_config:
       allow_structured_metadata: true
-      retention_period: 7d
+      retention_period: ${LOKI_RETENTION_PERIOD}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -71,7 +71,9 @@ spec:
       containers:
         - name: loki
           image: grafana/loki:3.5.7
-          args: ["-config.file=/etc/loki/loki.yaml"]
+          args: ["-config.file=/etc/loki/loki.yaml", "-config.expand-env=true"]
+          env:
+            - {name: LOKI_RETENTION_PERIOD, value: 7d}
           ports:
             - {name: http, containerPort: 3100}
           volumeMounts:

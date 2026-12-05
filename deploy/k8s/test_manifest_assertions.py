@@ -263,7 +263,7 @@ def obs_docs():
 
 
 def scaled_docs():
-    docs = [{"kind": "Deployment", "metadata": {"name": "order-worker", "labels": {tm.COMPONENT: "worker"}}}]
+    docs = [{"kind": "Deployment", "metadata": {"name": "order-worker", "labels": {tm.COMPONENT: "worker"}}, "spec": {}}]
     docs.append({"kind": "ScaledObject", "metadata": {"name": "order-worker"}, "spec": {
         "scaleTargetRef": {"name": "order-worker"}, "minReplicaCount": 1, "maxReplicaCount": 4,
         "triggers": [{"type": "rabbitmq", "authenticationRef": {"name": "keda-rabbitmq"}, "metadata": {"queueName": "order.payment-succeeded"}}]}})
@@ -293,7 +293,8 @@ class Observability(unittest.TestCase):
         def wrong_auth(d): so(d)["triggers"][0]["authenticationRef"]["name"] = "other"; return d
         def no_triggers(d): so(d)["triggers"] = []; return d
         def none(d): return d[:1]
-        for mutate in (wrong_target, min_zero, min_removed, no_auth, wrong_auth, no_triggers, none):
+        def keeps_replicas(d): d[0]["spec"]["replicas"] = 1; return d  # KEDA owns the count; a deploy would reset it to 1
+        for mutate in (wrong_target, min_zero, min_removed, no_auth, wrong_auth, no_triggers, none, keeps_replicas):
             with self.subTest(mutate.__name__), self.assertRaises(AssertionError):
                 tm.assert_scaledobjects(mutate(copy.deepcopy(scaled_docs())), "ha")
 
@@ -314,6 +315,7 @@ def workload(kind, name, component, replicas=1, annotations=None, env=None, **sp
 
 
 OFF = {"linkerd.io/inject": "disabled"}
+PROXY = {"config.linkerd.io/proxy-cpu-request": "10m", "config.linkerd.io/proxy-memory-request": "20Mi"}
 ANTI = {"podAntiAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": [{"podAffinityTerm": {"topologyKey": "kubernetes.io/hostname"}}]}}
 REQUIRED_ANTI = {"podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [{"topologyKey": "kubernetes.io/hostname"}]}}
 MESH = tm.MESH_DOMAIN
@@ -334,11 +336,16 @@ def common_docs(single):
     prom_args = ["--config.file=x", "--storage.path=/p", "--storage.tsdb.retention.time=" + ("3d" if single else "15d")]
     prom = workload("StatefulSet", "prometheus", "observability", annotations=off)
     prom["spec"]["template"]["spec"]["containers"][0]["args"] = prom_args
+    loki, tempo = (workload("StatefulSet", n, "observability", annotations=off) for n in ("loki", "tempo"))
+    for d, var, value in ((loki, "LOKI_RETENTION_PERIOD", "72h" if single else "7d"), (tempo, "TEMPO_BLOCK_RETENTION", "24h" if single else "72h")):
+        c = d["spec"]["template"]["spec"]["containers"][0]
+        c["args"], c["env"] = ["-config.file=/c.yaml", "-config.expand-env=true"], [{"name": var, "value": value}]
+    mesh = None if single else PROXY
     return [
-        prom,
-        {"kind": "ConfigMap", "metadata": {"name": "loki-config"}, "data": {"loki.yaml": "limits_config:\n  retention_period: " + ("72h" if single else "7d") + "\n"}},
-        {"kind": "ConfigMap", "metadata": {"name": "tempo-config"}, "data": {"tempo.yaml": "compactor:\n  compaction:\n    block_retention: " + ("24h" if single else "72h") + "\n"}},
-        workload("Deployment", "order-api", "api"), workload("Deployment", "order-worker", "worker"),
+        prom, loki, tempo,
+        {"kind": "ConfigMap", "metadata": {"name": "loki-config"}, "data": {"loki.yaml": "limits_config:\n  retention_period: ${LOKI_RETENTION_PERIOD}\n"}},
+        {"kind": "ConfigMap", "metadata": {"name": "tempo-config"}, "data": {"tempo.yaml": "compactor:\n  compaction:\n    block_retention: ${TEMPO_BLOCK_RETENTION}\n"}},
+        workload("Deployment", "order-api", "api", annotations=mesh), workload("Deployment", "order-worker", "worker", annotations=mesh),
         {"kind": "Cluster", "metadata": {"name": "bloom-pg"}, "spec": {"instances": 1 if single else 2, "resources": res("1Gi", "1536Mi"),
             **({} if single else {"inheritedMetadata": {"annotations": OFF}})}},
         {"kind": "Pooler", "metadata": {"name": "pg-pooler-order"}, "spec": {"template": {"metadata": {**({} if single else {"annotations": OFF})}, "spec": {"containers": [{"name": "pgbouncer", "resources": res()}]}}}},
@@ -357,7 +364,7 @@ def ha_docs():
         redis = f"{svc}-redis"
         env = [{"name": f"{svc.capitalize()}__Redis", "value": f"{redis}-sentinel:26379,serviceName={redis}"}]
         docs += [workload("StatefulSet", redis, "redis", 2, OFF), workload("StatefulSet", f"{redis}-sentinel", "redis-sentinel", 3, OFF),
-                 workload("Deployment", f"{svc}-api", "api", None, env=env, affinity=ANTI), workload("Deployment", f"{svc}-worker", "worker", env=env)]
+                 workload("Deployment", f"{svc}-api", "api", None, PROXY, env=env, affinity=ANTI), workload("Deployment", f"{svc}-worker", "worker", annotations=PROXY, env=env)]
         docs[-4]["spec"]["serviceName"] = f"{redis}-nodes"
         docs[-3]["spec"]["serviceName"] = f"{redis}-sentinel-nodes"
         docs += [{"kind": "Service", "metadata": {"name": n}} for n in (f"{redis}-nodes", f"{redis}-sentinel", f"{redis}-sentinel-nodes")]
@@ -434,8 +441,11 @@ class Overlays(unittest.TestCase):
             "two CNPG instances": (put("Cluster", "bloom-pg", ["spec", "instances"], 2), "assert_single_trims"),
             "two pooler instances": (put("Pooler", "pg-pooler-order", ["spec", "instances"], 2), "assert_single_trims"),
             "long prometheus retention": (put("StatefulSet", "prometheus", ["spec", "template", "spec", "containers", 0, "args", 2], "--storage.tsdb.retention.time=15d"), "assert_retention"),
-            "long loki retention": (put("ConfigMap", "loki-config", ["data", "loki.yaml"], "retention_period: 7d\n"), "assert_retention"),
-            "long tempo retention": (put("ConfigMap", "tempo-config", ["data", "tempo.yaml"], "block_retention: 72h\n"), "assert_retention"),
+            "long loki retention": (put("StatefulSet", "loki", ["spec", "template", "spec", "containers", 0, "env", 0, "value"], "7d"), "assert_retention"),
+            "long tempo retention": (put("StatefulSet", "tempo", ["spec", "template", "spec", "containers", 0, "env", 0, "value"], "72h"), "assert_retention"),
+            "loki config not driven by the env": (put("ConfigMap", "loki-config", ["data", "loki.yaml"], "retention_period: 72h\n"), "assert_retention"),
+            "tempo config not driven by the env": (put("ConfigMap", "tempo-config", ["data", "tempo.yaml"], "block_retention: 24h\n"), "assert_retention"),
+            "loki env expansion off": (put("StatefulSet", "loki", ["spec", "template", "spec", "containers", 0, "args"], ["-config.file=/c.yaml"]), "assert_retention"),
             "requests over 12 GiB": (put("Deployment", "order-api", ["spec", "template", "spec", "containers", 0, "resources", "requests", "memory"], "13Gi"), "assert_memory_budget"),
             "limits over 14 GiB": (put("Deployment", "order-api", ["spec", "template", "spec", "containers", 0, "resources", "limits", "memory"], "15Gi"), "assert_memory_budget"),
             "sentinel env on single": (lambda d: ctr(d, "order-api").update(env=[{"name": "Order__Redis", "value": "x"}]), "assert_sentinel_env"),
@@ -482,6 +492,9 @@ class Overlays(unittest.TestCase):
             "NetworkAuthentication removed": (drop("NetworkAuthentication", "ingress-nginx"), "assert_linkerd_policies"),
             "data tier meshed": (put("StatefulSet", "rabbitmq", ["spec", "template", "metadata", "annotations"], {}), "assert_linkerd_scope"),
             "observability meshed": (put("StatefulSet", "prometheus", ["spec", "template", "metadata", "annotations"], {}), "assert_linkerd_scope"),
+            "proxy cpu request missing": (put("Deployment", "order-api", ["spec", "template", "metadata", "annotations"], {"config.linkerd.io/proxy-memory-request": "20Mi"}), "assert_linkerd_scope"),
+            "proxy memory request missing": (put("Deployment", "order-worker", ["spec", "template", "metadata", "annotations"], {"config.linkerd.io/proxy-cpu-request": "10m"}), "assert_linkerd_scope"),
+            "proxy memory counted in the budget": (put("Deployment", "order-api", ["spec", "template", "metadata", "annotations"], {**PROXY, "config.linkerd.io/proxy-memory-request": "30Gi"}), "assert_memory_budget"),
             "service pod opted out": (put("Deployment", "order-api", ["spec", "template", "metadata", "annotations"], OFF), "assert_linkerd_scope"),
             "CNPG meshed": (put("Cluster", "bloom-pg", ["spec", "inheritedMetadata"], {}), "assert_linkerd_scope"),
             "Pooler meshed": (put("Pooler", "pg-pooler-order", ["spec", "template", "metadata"], {}), "assert_linkerd_scope"),
@@ -530,21 +543,6 @@ class CiRoleCoverage(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "endpoints"):
             tm.assert_ci_role_covers(self.role(rules), rendered)
         tm.assert_ci_role_covers(self.role(rules + [{"apiGroups": [""], "resources": ["endpoints"], "verbs": ["get"]}]), rendered)
-
-
-class SingleConfigCopies(unittest.TestCase):
-    """overlays/single repeats the Loki and Tempo configs to change one retention line; they must not drift from base."""
-
-    @staticmethod
-    def body(path, key):
-        text = path.read_text()
-        config = text.split(f"  {key}: |\n", 1)[1].split("\n---", 1)[0].strip()
-        return re.sub(r"(retention_period|block_retention): \S+", r"\1: X", config)
-
-    def test_copies_equal_base_except_retention(self):
-        for base, key in (("loki", "loki.yaml"), ("tempo", "tempo.yaml")):
-            with self.subTest(base):
-                self.assertEqual(self.body(tm.HERE / f"overlays/single/{base}-config.yaml", key), self.body(tm.HERE / f"base/observability/{base}.yaml", key))
 
 
 if __name__ == "__main__":

@@ -14,7 +14,6 @@ resources:
   - services/notification
   - data
   - observability
-  - keda
   - gateway/ingress.yaml
   - network-policies/default-deny-ingress.yaml
   - network-policies/gateway-from-ingress-nginx.yaml

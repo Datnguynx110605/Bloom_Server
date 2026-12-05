@@ -1,4 +1,4 @@
-# Ported from deploy/compose/tempo.yaml plus a compactor block so block_retention applies. Task 6 patches it (single: 24h).
+# Ported from deploy/compose/tempo.yaml plus a compactor block so block_retention applies. block_retention comes from TEMPO_BLOCK_RETENTION (-config.expand-env, Tempo 2.9.0 cmd/tempo/main.go); overlays/single sets 24h.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -20,7 +20,7 @@ data:
 
     compactor:
       compaction:
-        block_retention: 72h
+        block_retention: ${TEMPO_BLOCK_RETENTION}
 
     storage:
       trace:
@@ -56,7 +56,9 @@ spec:
       containers:
         - name: tempo
           image: grafana/tempo:2.9.0
-          args: ["-config.file=/etc/tempo.yaml"]
+          args: ["-config.file=/etc/tempo.yaml", "-config.expand-env=true"]
+          env:
+            - {name: TEMPO_BLOCK_RETENTION, value: 72h}
           ports:
             - {name: http, containerPort: 3200}
             - {name: otlp-grpc, containerPort: 4317}

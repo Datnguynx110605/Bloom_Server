@@ -5,6 +5,7 @@ kind: Kustomization
 namespace: bloom
 resources:
   - ../../base
+  - ../../base/keda # ScaledObjects on the workers: ha only (spec 6.7 drops them on single)
   - redis-sentinel.yaml
   - hpa.yaml
   - linkerd
@@ -77,6 +78,10 @@ patches:
                   topologyKey: kubernetes.io/hostname
                   labelSelector:
                     matchLabels: {app.kubernetes.io/name: launch, app.kubernetes.io/component: api}
+  # KEDA-scaled workers: no spec.replicas either, or every deploy would reset a scaled-out worker to 1 (minReplicaCount 1 still applies).
+  - target: {kind: Deployment, name: "^[a-z]+-worker$"}
+    patch: |-
+      - {op: remove, path: /spec/replicas}
   # Linkerd (HLD-ADR-011): the namespace injects every pod; only the service pods stay meshed. The data tier and observability speak
   # Postgres/Redis/AMQP/OTLP and are guarded by NetworkPolicies, so they opt out and save a sidecar each.
   # A meshed caller reaches a meshed pod through the inbound proxy on 4143, not on 8080/8081, so every rule that admits
@@ -84,6 +89,13 @@ patches:
   - target: {kind: NetworkPolicy, name: ^(grpc-to-.+|services-from-gateway)$}
     patch: |-
       - {op: add, path: /spec/ingress/0/ports/-, value: {protocol: TCP, port: 4143}}
+  # The proxy sets no CPU request by default, so the HPAs (CPU utilisation over all containers) would report "missing request for cpu" and never scale.
+  # Small requests only, no limits (Linkerd annotation names: config.linkerd.io/proxy-cpu-request, proxy-memory-request).
+  - target: {kind: Deployment, name: "^[a-z]+-(api|worker)$"}
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/annotations
+        value: {config.linkerd.io/proxy-cpu-request: 10m, config.linkerd.io/proxy-memory-request: 20Mi}
   - target: {kind: Namespace, name: bloom}
     patch: |-
       - op: add
