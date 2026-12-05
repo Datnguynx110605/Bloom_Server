@@ -322,7 +322,7 @@ def assert_scaledobjects(docs, profile):
         where = f"ScaledObject/{meta_name(so)}"
         target = so["spec"]["scaleTargetRef"]["name"]
         assert target in workers and re.fullmatch(r"[a-z]+-worker", target), f"{where}: target {target!r} is not a <svc>-worker Deployment"
-        assert so["spec"].get("minReplicaCount", 1) >= 1, f"{where}: minReplicaCount < 1 (workers run the outbox relay)"
+        assert so["spec"].get("minReplicaCount", 0) >= 1, f"{where}: minReplicaCount < 1 or omitted (KEDA defaults to 0; workers run the outbox relay)"
         triggers = so["spec"].get("triggers", [])
         assert triggers, f"{where}: no triggers"
         for t in triggers:

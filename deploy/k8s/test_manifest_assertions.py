@@ -244,11 +244,12 @@ class Observability(unittest.TestCase):
         def so(d): return d[1]["spec"]
         def wrong_target(d): so(d)["scaleTargetRef"]["name"] = "order-api"; return d
         def min_zero(d): so(d)["minReplicaCount"] = 0; return d
+        def min_removed(d): del so(d)["minReplicaCount"]; return d  # KEDA defaults an omitted value to 0
         def no_auth(d): del so(d)["triggers"][0]["authenticationRef"]; return d
         def wrong_auth(d): so(d)["triggers"][0]["authenticationRef"]["name"] = "other"; return d
         def no_triggers(d): so(d)["triggers"] = []; return d
         def none(d): return d[:1]
-        for mutate in (wrong_target, min_zero, no_auth, wrong_auth, no_triggers, none):
+        for mutate in (wrong_target, min_zero, min_removed, no_auth, wrong_auth, no_triggers, none):
             with self.subTest(mutate.__name__), self.assertRaises(AssertionError):
                 tm.assert_scaledobjects(mutate(copy.deepcopy(scaled_docs())), "ha")
 
