@@ -7,17 +7,38 @@ on:
 permissions:
   contents: read
 jobs:
-  build:
+  projects:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      list: ${{ steps.find.outputs.list }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: find
+        run: echo "list=$(find src -name '*.Tests.csproj' | sort | jq -R -s -c 'split("\n")[:-1]')" >> "$GITHUB_OUTPUT"
+  test:
+    name: test (${{ matrix.project }})
+    needs: projects
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        project: ${{ fromJSON(needs.projects.outputs.list) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
-      - run: dotnet restore
-      - run: dotnet build --no-restore -c Release
-      - run: dotnet test --no-build -c Release --max-parallel-test-modules 2
+      - run: dotnet test "${{ matrix.project }}" -c Release
+  build:
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # the required check: green only when every test matrix entry passed
+      - run: test "${{ needs.test.result }}" = success
   deploy-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 15
