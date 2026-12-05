@@ -12,7 +12,7 @@ CRDS='https://raw.githubusercontent.com/datreeio/CRDs-catalog/a156431e79b70bc42c
 
 K8S="$(cd "$(dirname "$0")" && pwd)"
 PROFILES=(single ha)
-EXTRA=(migrate) # rendered and schema-checked only; skipped while the dir is absent
+EXTRA=(migrate) # separate kustomization; the profile name selects MIGRATE_ASSERTIONS
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -23,18 +23,20 @@ schema() { # <name>
   docker run --rm -i "$KUBECONFORM" -strict -summary -kubernetes-version "$K8S_VERSION" -schema-location default -schema-location "$CRDS" - <"$tmp/$1.yaml"
 }
 
+check() { # <name> <dir under deploy/k8s>: render, schema-check, run the assertions for profile <name>
+  render "$2"
+  schema "$1" || status=1
+  docker run --rm -i --network none "$YQ" -o=json -I=0 '.' <"$tmp/$1.yaml" >"$tmp/$1.jsonl"
+  python3 -I "$K8S/test_manifests.py" "$1" "$tmp/$1.jsonl" || status=1
+}
+
 status=0
 for p in "${PROFILES[@]}"; do
   echo "== overlays/$p"
-  render "overlays/$p"
-  schema "$p" || status=1
-  docker run --rm -i --network none "$YQ" -o=json -I=0 '.' <"$tmp/$p.yaml" >"$tmp/$p.jsonl"
-  python3 -I "$K8S/test_manifests.py" "$p" "$tmp/$p.jsonl" || status=1
+  check "$p" "overlays/$p"
 done
 for d in "${EXTRA[@]}"; do
-  [ -d "$K8S/$d" ] || continue
   echo "== $d"
-  render "$d"
-  schema "$(basename "$d")" || status=1
+  check "$d" "$d"
 done
 exit "$status"

@@ -12,6 +12,7 @@ resources:
   - services/payment
   - services/fulfillment
   - services/notification
+  - data
   - gateway/ingress.yaml
   - network-policies/default-deny-ingress.yaml
   - network-policies/gateway-from-ingress-nginx.yaml

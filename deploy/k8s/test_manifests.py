@@ -86,13 +86,20 @@ def assert_probes(docs, profile):
             assert ready == ("/readyz" if comp == "api" else None), f"{where}: readiness {ready}"
 
 
+def _sized(r) -> bool:
+    return bool(r.get("requests", {}).get("cpu") and r.get("requests", {}).get("memory") and r.get("limits", {}).get("memory"))
+
+
 def assert_resources_set(docs, profile):
     for kind in POD_KINDS:
         for d in by_kind(docs, kind):
             for c in containers(d):
-                r = c.get("resources", {})
-                ok = r.get("requests", {}).get("cpu") and r.get("requests", {}).get("memory") and r.get("limits", {}).get("memory")
-                assert ok, f"{kind}/{meta_name(d)}/{c['name']}: needs requests cpu+memory and limits memory"
+                assert _sized(c.get("resources", {})),f"{kind}/{meta_name(d)}/{c['name']}: needs requests cpu+memory and limits memory"
+    for d in by_kind(docs, "Cluster"):  # CNPG: the operator builds the pod from spec.resources
+        assert _sized(d["spec"].get("resources", {})), f"Cluster/{meta_name(d)}: needs requests cpu+memory and limits memory"
+    for d in by_kind(docs, "Pooler"):
+        for c in d["spec"].get("template", {}).get("spec", {}).get("containers", []):
+            assert _sized(c.get("resources", {})), f"Pooler/{meta_name(d)}/{c['name']}: needs requests cpu+memory and limits memory"
 
 
 def _selector_name(selector) -> str:
@@ -101,15 +108,19 @@ def _selector_name(selector) -> str:
     return name
 
 
-def _grants_8081(rule) -> bool:
-    """True if the rule opens 8081: no ports, a protocol-only entry, 8081, the named port grpc, or a range covering it."""
+def _grants(rule, number, named) -> bool:
+    """True if the rule opens a port: no ports, a protocol-only entry, the number, its named port, or a range covering it."""
     for p in rule.get("ports") or [{}]:
         port = p.get("port")
-        if port is None or port == "grpc" or str(port) == "8081":
+        if port is None or port == named or str(port) == str(number):
             return True
-        if isinstance(port, int) and port <= 8081 <= p.get("endPort", port):
+        if isinstance(port, int) and port <= number <= p.get("endPort", port):
             return True
     return False
+
+
+def _grants_8081(rule) -> bool:
+    return _grants(rule, 8081, "grpc")
 
 
 def assert_grpc_edges(docs, profile):
@@ -129,6 +140,102 @@ def assert_grpc_edges(docs, profile):
                 assert set(f) == {"podSelector"}, f"{where}: 8081 source must be a bare podSelector, got {sorted(f)}"
                 edges.add((_selector_name(f["podSelector"]), to))
     assert edges == GRPC_EDGES, f"gRPC edges differ: extra {sorted(edges - GRPC_EDGES)}, missing {sorted(GRPC_EDGES - edges)}"
+
+
+DB_SERVICES = [s for s in SERVICES if s != "gateway"]
+REDIS_SERVICES = [s for s in SERVICES if s != "payment"]
+CLUSTER = "bloom-pg"
+POOL_BUDGET = {"launch": 40, "order": 40}  # every other database service: 15 (HLD-ADR-004)
+
+
+def _cluster(docs) -> dict:
+    clusters = [c for c in by_kind(docs, "Cluster") if meta_name(c) == CLUSTER]
+    assert len(clusters) == 1, f"want exactly one Cluster {CLUSTER}, got {len(clusters)}"
+    return clusters[0]
+
+
+def assert_databases_and_roles(docs, profile):
+    dbs = {d["spec"]["name"]: d for d in by_kind(docs, "Database")}
+    assert set(dbs) == {f"bloom_{s}" for s in DB_SERVICES}, f"Databases differ: {sorted(dbs)}"
+    for s in DB_SERVICES:
+        spec = dbs[f"bloom_{s}"]["spec"]
+        assert spec["owner"] == s, f"Database bloom_{s}: owner {spec['owner']!r}, want {s}"
+        assert spec["cluster"]["name"] == CLUSTER, f"Database bloom_{s}: wrong cluster"
+    roles = {r["name"]: r for r in _cluster(docs)["spec"]["managed"]["roles"]}
+    assert set(roles) == set(DB_SERVICES) | {"inventory_app"}, f"managed roles differ: {sorted(roles)}"
+    for name, r in roles.items():
+        want = "pg-role-" + name.replace("_", "-")  # Secret names cannot hold underscores
+        assert r.get("passwordSecret", {}).get("name") == want, f"role {name}: passwordSecret {r.get('passwordSecret')}, want {want}"
+
+
+def assert_pooler_budgets(docs, profile):
+    poolers = {meta_name(p): p for p in by_kind(docs, "Pooler")}
+    assert set(poolers) == {f"pg-pooler-{s}" for s in DB_SERVICES}, f"Poolers differ: {sorted(poolers)}"
+    total = 0
+    for s in DB_SERVICES:
+        spec = poolers[f"pg-pooler-{s}"]["spec"]
+        assert spec["type"] == "rw" and spec["cluster"]["name"] == CLUSTER, f"pg-pooler-{s}: not rw on {CLUSTER}"
+        assert spec["pgbouncer"]["poolMode"] == "transaction", f"pg-pooler-{s}: poolMode {spec['pgbouncer']['poolMode']}"
+        params = spec["pgbouncer"].get("parameters", {})
+        want = POOL_BUDGET.get(s, 15)
+        assert params.get("default_pool_size") == str(want), f"pg-pooler-{s}: default_pool_size {params.get('default_pool_size')!r}, want {str(want)!r}"
+        assert params.get("max_prepared_statements") == "100", f"pg-pooler-{s}: max_prepared_statements {params.get('max_prepared_statements')!r}"
+        total += want
+    limit = int(_cluster(docs)["spec"]["postgresql"]["parameters"]["max_connections"])
+    assert total <= limit - 20, f"pool budgets sum {total} > max_connections {limit} - 20"
+
+
+def assert_redis_set(docs, profile):
+    sets = {meta_name(d): d for d in by_kind(docs, "StatefulSet") if meta_name(d).endswith("-redis")}
+    assert set(sets) == {f"{s}-redis" for s in REDIS_SERVICES}, f"Redis StatefulSets differ: {sorted(sets)}"
+    args = " ".join(containers(sets["launch-redis"])[0].get("args", []))
+    for flag in ("--appendonly yes", "--appendfsync everysec"):
+        assert flag in args, f"launch-redis args lack {flag!r}: {args!r}"
+
+
+def _selects(selector, labels) -> bool:
+    ok = all(labels.get(k) == v for k, v in selector.get("matchLabels", {}).items())
+    for e in selector.get("matchExpressions", []):
+        have, vals = labels.get(e["key"]), e.get("values", [])
+        ok = ok and {"In": have in vals, "NotIn": have not in vals, "Exists": e["key"] in labels, "DoesNotExist": e["key"] not in labels}[e["operator"]]
+    return ok
+
+
+def assert_redis_isolated(docs, profile):
+    policies = by_kind(docs, "NetworkPolicy")
+    sets = {meta_name(d): d for d in by_kind(docs, "StatefulSet")}
+    for svc in REDIS_SERVICES:
+        name = f"{svc}-redis"
+        assert name in sets, f"StatefulSet {name} missing"
+        rs = sets[name]
+        allowed = {svc, name, f"{name}-sentinel"}  # R3: its own service's pods, its replicas and sentinels
+        labels = rs["spec"]["template"]["metadata"]["labels"]
+        reached = False
+        for p in policies:
+            if not _selects(p["spec"]["podSelector"], labels):
+                continue
+            for rule in p["spec"].get("ingress", []):
+                if not _grants(rule, 6379, "redis"):
+                    continue
+                where = f"NetworkPolicy/{meta_name(p)} -> {name}"
+                sources = rule.get("from") or []
+                assert sources, f"{where}: rule opens 6379 to every source"
+                for f in sources:
+                    sel = f.get("podSelector", {})
+                    assert set(f) == {"podSelector"} and not sel.get("matchExpressions") and sel.get("matchLabels", {}).get(NAME) in allowed, \
+                        f"{where}: source {f} is not a podSelector on one of {sorted(allowed)}"
+                    reached = reached or sel["matchLabels"][NAME] == svc
+        assert reached, f"{name}: no NetworkPolicy lets service {svc} reach 6379"
+
+
+def assert_migrate_direct(docs, profile):
+    jobs = [j for j in by_kind(docs, "Job") if meta_name(j) == "migrate"]
+    assert len(jobs) == 1, f"want exactly one Job migrate, got {len(jobs)}"
+    (c,) = containers(jobs[0])
+    assert c.get("envFrom") == [{"secretRef": {"name": "migrate-credentials"}}], f"envFrom must be only migrate-credentials, got {c.get('envFrom')}"
+    host = {e["name"]: e.get("value") for e in c.get("env", [])}.get("PG_HOST")
+    assert host == f"{CLUSTER}-rw", f"PG_HOST {host!r}, want {CLUSTER}-rw (direct, not a Pooler)"
+    assert "pg-pooler-" not in json.dumps(jobs[0]), "migrate Job references a pg-pooler"
 
 
 CLUSTER_SCOPED = {"Namespace", "ClusterRole", "ClusterRoleBinding", "CustomResourceDefinition", "IngressClass", "StorageClass", "PersistentVolume", "PriorityClass"}
@@ -159,13 +266,19 @@ ASSERTIONS = [
     assert_grpc_edges,
     assert_namespace_bloom,
     assert_ingress_host,
+    assert_databases_and_roles,
+    assert_pooler_budgets,
+    assert_redis_set,
+    assert_redis_isolated,
 ]
+# The migrate/ render is its own kustomization (a Job's pod template is immutable), run as profile "migrate".
+MIGRATE_ASSERTIONS = [assert_migrate_direct, assert_resources_set, assert_namespace_bloom]
 
 
 def main(profile, path) -> int:
     docs = load(path)
     failed = 0
-    for check in ASSERTIONS:
+    for check in MIGRATE_ASSERTIONS if profile == "migrate" else ASSERTIONS:
         try:
             check(docs, profile)
             print(f"ok   {profile}: {check.__name__}")

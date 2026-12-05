@@ -1,4 +1,7 @@
 """Negative tests for the assertions in test_manifests.py: each bypass must fail with AssertionError."""
+import copy
+import json
+import re
 import unittest
 from collections import defaultdict
 
@@ -73,6 +76,119 @@ class NamespaceBloom(unittest.TestCase):
         for ns in ({}, {"namespace": "default"}):
             with self.subTest(ns), self.assertRaises(AssertionError):
                 tm.assert_namespace_bloom([{"kind": "ConfigMap", "metadata": {"name": "x", **ns}}], "single")
+
+
+SIZED = {"requests": {"cpu": "1m", "memory": "1Mi"}, "limits": {"memory": "1Mi"}}
+
+
+def data_docs():
+    """A minimal valid data tier: Cluster, Databases, Poolers, Redis sets + policies, migrate Job."""
+    dbs = tm.DB_SERVICES
+    docs = [{"kind": "Cluster", "metadata": {"name": "bloom-pg"}, "spec": {
+        "resources": {"requests": {"cpu": "1", "memory": "1Gi"}, "limits": {"memory": "1Gi"}},
+        "postgresql": {"parameters": {"max_connections": "200"}},
+        "managed": {"roles": [{"name": r, "passwordSecret": {"name": "pg-role-" + r.replace("_", "-")}} for r in [*dbs, "inventory_app"]]}}}]
+    for s in dbs:
+        docs.append({"kind": "Database", "metadata": {"name": f"bloom-{s}"}, "spec": {"name": f"bloom_{s}", "owner": s, "cluster": {"name": "bloom-pg"}}})
+        docs.append({"kind": "Pooler", "metadata": {"name": f"pg-pooler-{s}"}, "spec": {
+            "type": "rw", "cluster": {"name": "bloom-pg"},
+            "template": {"spec": {"containers": [{"name": "pgbouncer", "resources": {"requests": {"cpu": "1m", "memory": "1Mi"}, "limits": {"memory": "1Mi"}}}]}},
+            "pgbouncer": {"poolMode": "transaction", "parameters": {"default_pool_size": str(tm.POOL_BUDGET.get(s, 15)), "max_prepared_statements": "100"}}}})
+    for s in tm.REDIS_SERVICES:
+        name = f"{s}-redis"
+        args = ["--appendonly", "yes", "--appendfsync", "everysec"] if s == "launch" else []
+        docs.append({"kind": "StatefulSet", "metadata": {"name": name}, "spec": {"template": {
+            "metadata": {"labels": {NAME: name}}, "spec": {"containers": [{"name": "redis", "args": args, "resources": SIZED}]}}}})
+        docs.append(policy(f"{name}-ingress", name, [{"from": [pod(s)], "ports": [{"port": 6379}]}]))
+    docs.append({"kind": "Job", "metadata": {"name": "migrate"}, "spec": {"template": {"spec": {"containers": [{
+        "name": "migrate", "resources": SIZED, "envFrom": [{"secretRef": {"name": "migrate-credentials"}}], "env": [{"name": "PG_HOST", "value": "bloom-pg-rw"}]}]}}}})
+    return docs
+
+
+class DataTier(unittest.TestCase):
+    CHECKS = [tm.assert_databases_and_roles, tm.assert_pooler_budgets, tm.assert_redis_set, tm.assert_redis_isolated, tm.assert_migrate_direct, tm.assert_resources_set]
+
+    def broken(self, mutate):
+        docs = copy.deepcopy(data_docs())
+        mutate(docs)
+        return docs
+
+    def failing(self, mutate):
+        docs = self.broken(mutate)
+        return [c.__name__ for c in self.CHECKS if not self.passes(c, docs)]
+
+    @staticmethod
+    def passes(check, docs):
+        try:
+            check(docs, "single")
+            return True
+        except AssertionError:
+            return False
+
+    def test_valid_set_passes(self):
+        for check in self.CHECKS:
+            check(data_docs(), "single")
+
+    def test_each_break_trips_its_assertion(self):
+        def kind(docs, k, name=None):
+            return next(d for d in docs if d["kind"] == k and (name is None or d["metadata"]["name"] == name))
+
+        def drop(k, name):
+            return lambda docs: docs.remove(kind(docs, k, name))
+
+        def set_(k, name, path, value):
+            def f(docs):
+                node = kind(docs, k, name)
+                for p in path[:-1]:
+                    node = node[p]
+                node[path[-1]] = value
+            return f
+
+        def allow(src):
+            return lambda docs: docs.append(policy("extra", "launch-redis", [{"from": [src], "ports": [{"port": 6379}]}]))
+
+        cases = {
+            "database owner": (set_("Database", "bloom-catalog", ["spec", "owner"], "bloom"), "assert_databases_and_roles"),
+            "database missing": (drop("Database", "bloom-order"), "assert_databases_and_roles"),
+            "role secret": (set_("Cluster", "bloom-pg", ["spec", "managed", "roles", 0, "passwordSecret", "name"], "pg-role-x"), "assert_databases_and_roles"),
+            "pool mode": (set_("Pooler", "pg-pooler-catalog", ["spec", "pgbouncer", "poolMode"], "session"), "assert_pooler_budgets"),
+            "launch budget": (set_("Pooler", "pg-pooler-launch", ["spec", "pgbouncer", "parameters", "default_pool_size"], "15"), "assert_pooler_budgets"),
+            "budget over max_connections": (set_("Cluster", "bloom-pg", ["spec", "postgresql", "parameters", "max_connections"], "100"), "assert_pooler_budgets"),
+            "pooler missing": (drop("Pooler", "pg-pooler-order"), "assert_pooler_budgets"),
+            "pooler no resources": (set_("Pooler", "pg-pooler-order", ["spec", "template", "spec", "containers", 0, "resources"], {}), "assert_resources_set"),
+            "cluster no resources": (set_("Cluster", "bloom-pg", ["spec", "resources"], {}), "assert_resources_set"),
+            "redis for payment": (lambda docs: docs.append({"kind": "StatefulSet", "metadata": {"name": "payment-redis"}, "spec": {"template": {"metadata": {"labels": {}}, "spec": {"containers": []}}}}), "assert_redis_set"),
+            "launch aof off": (set_("StatefulSet", "launch-redis", ["spec", "template", "spec", "containers", 0, "args"], []), "assert_redis_set"),
+            "redis open to other service": (allow(pod("order")), "assert_redis_isolated"),
+            "redis open to namespace": (allow({"namespaceSelector": {}}), "assert_redis_isolated"),
+            "redis rule without ports": (lambda docs: docs.append(policy("extra", "launch-redis", [{"from": [pod("order")]}])), "assert_redis_isolated"),
+            "redis policy removed": (drop("NetworkPolicy", "launch-redis-ingress"), "assert_redis_isolated"),
+            "migrate via pooler": (set_("Job", "migrate", ["spec", "template", "spec", "containers", 0, "env"], [{"name": "PG_HOST", "value": "pg-pooler-order"}]), "assert_migrate_direct"),
+            "migrate extra envFrom": (set_("Job", "migrate", ["spec", "template", "spec", "containers", 0, "envFrom"], [{"secretRef": {"name": "migrate-credentials"}}, {"secretRef": {"name": "order-env"}}]), "assert_migrate_direct"),
+        }
+        for label, (mutate, expect) in cases.items():
+            with self.subTest(label):
+                self.assertIn(expect, self.failing(mutate))
+
+    def test_redis_own_sentinel_and_replicas_are_allowed(self):
+        docs = self.broken(lambda d: d.append(policy("sentinel", "launch-redis", [{"from": [pod("launch-redis-sentinel"), pod("launch-redis")], "ports": [{"port": 6379}]}])))
+        tm.assert_redis_isolated(docs, "ha")
+
+
+class RabbitPermissions(unittest.TestCase):
+    def test_file_shape_and_regexes(self):
+        perms = json.loads((tm.HERE / "base/data/rabbitmq/permissions.json").read_text())
+        self.assertEqual(set(perms), {*tm.SERVICES, "keda"})
+        self.assertEqual(perms["keda"], {"tags": "monitoring", "configure": "^$", "write": "^$", "read": "^$"})
+        for p in perms.values():
+            for key in ("configure", "write", "read"):
+                re.compile(p[key])
+        # a service reaches its own topology and not another service's
+        order, catalog = perms["order"], perms["catalog"]
+        self.assertTrue(re.match(order["configure"], "order.events") and re.match(order["read"], "order.payment-succeeded.dlq"))
+        self.assertFalse(re.match(catalog["write"], "order.events"))  # may declare and bind it, not publish
+        self.assertFalse(re.match(catalog["write"], "inventory.commands"))
+        self.assertTrue(re.match(order["write"], "inventory.commands"))
 
 
 if __name__ == "__main__":
