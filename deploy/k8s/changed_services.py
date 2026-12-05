@@ -23,13 +23,15 @@ def services_to_build(changed: list[str], deployed_sha: str | None) -> tuple[set
     if not deployed_sha:
         return set(SERVICES), True
     services: set[str] = set()
+    migrate = any("/Migrations/" in p for p in changed)
     for path in changed:
         if path in ALL_FILES or path.startswith(ALL_PREFIXES):
             services |= SERVICES
+            migrate = True  # the EF bundles come from the same sources and Dockerfile; rerunning them is idempotent
         parts = path.split("/")
         if parts[0] == "src" and len(parts) > 1 and parts[1].lower() in SERVICES:
             services.add(parts[1].lower())
-    return services, any("/Migrations/" in p for p in changed)
+    return services, migrate
 
 
 def placeholder_files(root: Path) -> list[Path]:

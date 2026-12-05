@@ -7,12 +7,14 @@ on:
 permissions:
   contents: read
   packages: write
-concurrency:
-  group: deploy
-  cancel-in-progress: false # a deploy in flight finishes; the next waits its turn
 jobs:
   deploy:
     if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.event == 'push'
+    # On the job, not the workflow: ci finishes for every branch and PR, and a workflow-level group would let those skipped runs
+    # replace a pending main deploy. A skipped job never joins the group.
+    concurrency:
+      group: deploy
+      cancel-in-progress: false # a deploy in flight finishes; the next waits its turn
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:

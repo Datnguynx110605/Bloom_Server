@@ -15,11 +15,12 @@ class ServicesToBuild(unittest.TestCase):
         self.assertEqual(got, ({"order", "catalog"}, False))
 
     def test_shared_rebuilds_all(self):
-        self.assertEqual(cs.services_to_build(["src/Shared/Bloom.Shared/Z.cs"], "abc"), (ALL, False))
+        self.assertEqual(cs.services_to_build(["src/Shared/Bloom.Shared/Z.cs"], "abc"), (ALL, True))
 
     def test_build_wide_files_rebuild_all(self):
-        for path in ("Directory.Build.props", "Directory.Packages.props", "global.json", "deploy/docker/Dockerfile"):
-            self.assertEqual(cs.services_to_build([path], "abc"), (ALL, False), path)
+        # Migration bundles are built from the same sources and Dockerfile, so rebuilding all also reruns migrate (idempotent).
+        for path in ("Directory.Build.props", "Directory.Packages.props", "global.json", "deploy/docker/Dockerfile", "deploy/docker/migrate.sh"):
+            self.assertEqual(cs.services_to_build([path], "abc"), (ALL, True), path)
 
     def test_migration_flag(self):
         got = cs.services_to_build(["src/Order/Bloom.Order/Migrations/2026_X.cs"], "abc")
