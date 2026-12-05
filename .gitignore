@@ -7,3 +7,7 @@ TestResults/
 
 # Load-test run output
 deploy/loadtest/results/
+
+# Real production env values (sealed by deploy/k8s/seal-secrets.sh) and data-tier secrets input
+src/*/.env
+deploy/k8s/data.env
