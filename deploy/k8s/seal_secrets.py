@@ -69,6 +69,12 @@ def rabbit_password_hash(password: str, salt: bytes) -> str:
     return base64.b64encode(salt + hashlib.sha256(salt + password.encode()).digest()).decode()
 
 
+def npgsql_escape(password: str) -> str:
+    if re.search(r"[;'\"]", password) or password != password.strip():
+        return "'" + password.replace("'", "''") + "'"
+    return password
+
+
 def load_env(root: Path, rel: str, example_rel: str) -> dict:
     path = root / rel
     if not path.is_file():
@@ -123,7 +129,8 @@ def build_secrets(repo_root: Path) -> list:
             raise Refusal(f"{rel}: {svc}__Database: Username must be {app_role}, got {user}")
         owner_password = data["INVENTORY_OWNER_PASSWORD"] if name == "inventory" else password
         roles += [(name, owner_password), (app_role, password)]
-        migrate[f"PG_USER_{svc.upper()}"], migrate[f"PG_PASSWORD_{svc.upper()}"] = name, owner_password
+        # migrate.sh pastes the password unquoted into a Npgsql connection string, so store the Npgsql-escaped value.
+        migrate[f"PG_USER_{svc.upper()}"], migrate[f"PG_PASSWORD_{svc.upper()}"] = name, npgsql_escape(owner_password)
 
     rabbit_user("admin", data["RABBITMQ_ADMIN_PASSWORD"], ADMIN)
     rabbit_user("keda", data["KEDA_RABBITMQ_PASSWORD"], perms["keda"])

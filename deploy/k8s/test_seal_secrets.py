@@ -124,12 +124,29 @@ class SealSecretsTest(unittest.TestCase):
         self.assertEqual(secrets["pg-role-order"]["stringData"], {"username": "order", "password": raw_pw("Order")})
         self.assertEqual(secrets["pg-role-order"]["type"], "kubernetes.io/basic-auth")
         mig = secrets["migrate-credentials"]["stringData"]
-        self.assertEqual((mig["PG_USER_ORDER"], mig["PG_PASSWORD_ORDER"]), ("order", raw_pw("Order")))
+        self.assertEqual(mig["PG_USER_ORDER"], "order")
         self.assertEqual(mig["PG_USER_INVENTORY"], "inventory")
         self.assertEqual(mig["PG_PASSWORD_INVENTORY"], "d-INVENTORY_OWNER_PASSWORD")
         self.assertNotIn("PG_HOST", mig)
         self.assertEqual(secrets["pg-role-inventory-app"]["stringData"], {"username": "inventory_app", "password": raw_pw("Inventory")})
         self.assertEqual(secrets["pg-role-inventory"]["stringData"]["password"], "d-INVENTORY_OWNER_PASSWORD")
+
+    def test_migrate_password_survives_pasting_into_a_connection_string(self):
+        # migrate.sh builds "Host=..;Password=$PG_PASSWORD_<SVC>;..." unquoted; the pg-role Secret stays raw for CNPG.
+        tricky = "o'k;\"x"
+        env = self.root / "src/Order/.env"
+        env.write_text(re.sub(r"Password='[^;]*;pw'", "Password='o''k;\"x'", env.read_text()))
+        data = self.root / "deploy/k8s/data.env"
+        data.write_text(data.read_text().replace("=d-INVENTORY_OWNER_PASSWORD", "=a;b"))
+        secrets = self.plain()
+        mig = secrets["migrate-credentials"]["stringData"]
+        self.assertEqual(secrets["pg-role-order"]["stringData"]["password"], tricky)
+        self.assertEqual(secrets["pg-role-inventory"]["stringData"]["password"], "a;b")
+        for svc, raw in (("ORDER", tricky), ("INVENTORY", "a;b"), ("CATALOG", raw_pw("Catalog"))):
+            conn = f"Host=h;Username=u;Password={mig[f'PG_PASSWORD_{svc}']};Database=d"
+            self.assertEqual(ss.conn_credentials(conn), ("u", raw))
+        self.assertEqual(ss.npgsql_escape("plain"), "plain")
+        self.assertEqual(ss.npgsql_escape(" pad"), "' pad'")
 
     def test_data_tier_secrets(self):
         secrets = self.plain()
