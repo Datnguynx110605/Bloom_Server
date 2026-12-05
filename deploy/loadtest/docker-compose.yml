@@ -48,101 +48,6 @@ x-pg: &pg
   PGUSER: bloom
   PGPASSWORD: bloom
 
-# Per-service config shared by the api and worker containers (every Options.Validate() key; the Mode is set per container).
-x-gateway-env: &gateway-env
-  Gateway__Redis: gateway-redis:6379
-  Gateway__RabbitMq: amqp://bloom:bloom@rabbitmq:5672
-  Gateway__TrustedProxies__0: ${LT_SUBNET}
-  Gateway__AllowedOrigins__0: ${LT_ORIGIN}
-
-x-identity-env: &identity-env
-  Identity__Database: Host=postgres;Database=bloom_identity;Username=bloom;Password=bloom;Maximum Pool Size=30
-  Identity__Redis: identity-redis:6379
-  Identity__RabbitMq: amqp://bloom:bloom@rabbitmq:5672
-  Identity__OrderUrl: http://order:8081
-  Identity__Google__ClientId: ${LT_GOOGLE_CLIENT_ID}
-  Identity__Google__JwksUrl: http://fakes:8080/google/certs
-  Identity__SigningKeys__0__Kid: lt-1
-  Identity__SigningKeys__0__PrivateKeyPem: ${LT_IDENTITY_SIGNING_KEY_PEM}
-  Identity__ActiveKeyId: lt-1
-  Identity__CodePepper: ${LT_CODE_PEPPER}
-  Identity__CodeEncryptionKey: ${LT_CODE_ENCRYPTION_KEY}
-  Identity__TotpKey: ${LT_TOTP_KEY}
-  Identity__DataProtection__Certificate: ${LT_DATAPROTECTION_PFX}
-
-x-catalog-env: &catalog-env
-  Catalog__Database: Host=postgres;Database=bloom_catalog;Username=bloom;Password=bloom;Maximum Pool Size=30
-  Catalog__Redis: catalog-redis:6379
-  Catalog__RabbitMq: amqp://bloom:bloom@rabbitmq:5672
-  Catalog__Storage__AccessKey: bloom
-  Catalog__Storage__SecretKey: bloom-dev-secret
-
-x-inventory-env: &inventory-env
-  Inventory__Database: Host=postgres;Database=bloom_inventory;Username=inventory_app;Password=inventory-app-loadtest;Maximum Pool Size=30
-  Inventory__Redis: inventory-redis:6379
-  Inventory__RabbitMq: amqp://bloom:bloom@rabbitmq:5672
-  Inventory__Catalog: http://catalog:8081
-
-x-launch-env: &launch-env
-  Launch__Database: Host=postgres;Database=bloom_launch;Username=bloom;Password=bloom;Maximum Pool Size=30
-  Launch__Redis: launch-redis:6379
-  Launch__RabbitMq: amqp://bloom:bloom@rabbitmq:5672
-  Launch__Catalog: http://catalog:8081
-  Launch__PassKeys__0__Kid: lt-1
-  Launch__PassKeys__0__Key: ${LT_LAUNCH_PASS_KEY}
-  Launch__CurrentPassKid: lt-1
-
-x-order-env: &order-env
-  Order__Database: Host=postgres;Database=bloom_order;Username=bloom;Password=bloom;Maximum Pool Size=30
-  Order__Redis: order-redis:6379
-  Order__RabbitMq: amqp://bloom:bloom@rabbitmq:5672
-  Order__Catalog: http://catalog:8081
-  Order__Inventory: http://inventory:8081
-  Order__Launch: http://launch:8081
-  Order__Payment: http://payment:8081
-  Order__Fulfillment: http://fulfillment:8081
-
-x-payment-env: &payment-env
-  Payment__Database: Host=postgres;Database=bloom_payment;Username=bloom;Password=bloom;Maximum Pool Size=30
-  Payment__RabbitMq: amqp://bloom:bloom@rabbitmq:5672
-  Payment__StorefrontBaseUrl: ${LT_ORIGIN}
-  Payment__Stripe__ApiKey: ${LT_STRIPE_API_KEY}
-  Payment__Stripe__WebhookSecret: ${LT_STRIPE_WEBHOOK_SECRET}
-  Payment__Stripe__BaseUrl: http://fakes:8080/
-
-x-fulfillment-env: &fulfillment-env
-  Fulfillment__Database: Host=postgres;Database=bloom_fulfillment;Username=bloom;Password=bloom;Maximum Pool Size=30
-  Fulfillment__RabbitMq: amqp://bloom:bloom@rabbitmq:5672
-  Fulfillment__Redis: fulfillment-redis:6379
-  Fulfillment__Inventory: http://inventory:8081
-  Fulfillment__Shippo__ApiKey: ${LT_SHIPPO_API_KEY}
-  Fulfillment__Shippo__WebhookSecret: ${LT_SHIPPO_WEBHOOK_SECRET}
-  Fulfillment__Shippo__Carrier: usps
-  Fulfillment__Shippo__StandardToken: usps_ground_advantage
-  Fulfillment__Shippo__ExpressToken: usps_priority_express
-  Fulfillment__Warehouse__Name: Bloom Warehouse
-  Fulfillment__Warehouse__Street1: 1 Warehouse Way
-  Fulfillment__Warehouse__City: Reno
-  Fulfillment__Warehouse__State: NV
-  Fulfillment__Warehouse__Zip: "89501"
-  Fulfillment__Warehouse__Phone: "+17755550100"
-  Fulfillment__Parcel__LengthIn: "10"
-  Fulfillment__Parcel__WidthIn: "8"
-  Fulfillment__Parcel__HeightIn: "4"
-  Fulfillment__Parcel__WeightOz: "32"
-
-x-notification-env: &notification-env
-  Notification__Database: Host=postgres;Database=bloom_notification;Username=bloom;Password=bloom;Maximum Pool Size=30
-  Notification__Redis: notification-redis:6379
-  Notification__RabbitMq: amqp://bloom:bloom@rabbitmq:5672
-  Notification__StorefrontBaseUrl: ${LT_ORIGIN}
-  Notification__CodeEncryptionKey: ${LT_CODE_ENCRYPTION_KEY}
-  Notification__AllowedOrigins__0: ${LT_ORIGIN}
-  Notification__Email__Provider: smtp
-  Notification__Email__From: Bloom <no-reply@loadtest.bloom.test>
-  Notification__Email__Smtp__Host: mailpit
-  Notification__Email__Smtp__Port: "1025"
-
 services:
   # ---- dev services, overridden ----
   postgres:
@@ -290,13 +195,15 @@ services:
     image: bloom-lt-gateway
     networks: {default: {aliases: [gateway]}}
     ports: ["127.0.0.1:8088:8080"]
-    environment: {<<: [*dotnet-env, *gateway-env], Gateway__Mode: api}
+    env_file: ../../src/Gateway/.env.test
+    environment: {<<: *dotnet-env, Gateway__Mode: api}
     cpus: 0.75
     mem_limit: 320m
   gateway-worker:
     <<: *worker
     image: bloom-lt-gateway
-    environment: {<<: [*dotnet-env, *gateway-env], Gateway__Mode: worker}
+    env_file: ../../src/Gateway/.env.test
+    environment: {<<: *dotnet-env, Gateway__Mode: worker}
     cpus: 0.06
     mem_limit: 192m
 
@@ -310,13 +217,15 @@ services:
       migrate: {condition: service_completed_successfully}
       rabbitmq: {condition: service_healthy}
       seed-staff: {condition: service_completed_successfully}
-    environment: {<<: [*dotnet-env, *identity-env], Identity__Mode: api}
+    env_file: ../../src/Identity/.env.test
+    environment: {<<: *dotnet-env, Identity__Mode: api}
     cpus: 0.3
     mem_limit: 320m
   identity-worker:
     <<: *worker
     image: bloom-lt-identity
-    environment: {<<: [*dotnet-env, *identity-env], Identity__Mode: worker}
+    env_file: ../../src/Identity/.env.test
+    environment: {<<: *dotnet-env, Identity__Mode: worker}
     cpus: 0.06
     mem_limit: 192m
 
@@ -330,13 +239,15 @@ services:
       migrate: {condition: service_completed_successfully}
       rabbitmq: {condition: service_healthy}
       minio-init: {condition: service_completed_successfully}
-    environment: {<<: [*dotnet-env, *catalog-env], Catalog__Mode: api}
+    env_file: ../../src/Catalog/.env.test
+    environment: {<<: *dotnet-env, Catalog__Mode: api}
     cpus: 0.5
     mem_limit: 320m
   catalog-worker:
     <<: *worker
     image: bloom-lt-catalog
-    environment: {<<: [*dotnet-env, *catalog-env], Catalog__Mode: worker}
+    env_file: ../../src/Catalog/.env.test
+    environment: {<<: *dotnet-env, Catalog__Mode: worker}
     cpus: 0.06
     mem_limit: 192m
 
@@ -346,13 +257,15 @@ services:
     build: {context: ../.., dockerfile: deploy/docker/Dockerfile, target: app, args: {PROJECT: src/Inventory/Bloom.Inventory, ASSEMBLY: Bloom.Inventory}}
     image: bloom-lt-inventory
     networks: {default: {aliases: [inventory]}}
-    environment: {<<: [*dotnet-env, *inventory-env], Inventory__Mode: api}
+    env_file: ../../src/Inventory/.env.test
+    environment: {<<: *dotnet-env, Inventory__Mode: api}
     cpus: 0.25
     mem_limit: 224m
   inventory-worker:
     <<: *worker
     image: bloom-lt-inventory
-    environment: {<<: [*dotnet-env, *inventory-env], Inventory__Mode: worker}
+    env_file: ../../src/Inventory/.env.test
+    environment: {<<: *dotnet-env, Inventory__Mode: worker}
     cpus: 0.08
     mem_limit: 192m
 
@@ -362,13 +275,15 @@ services:
     build: {context: ../.., dockerfile: deploy/docker/Dockerfile, target: app, args: {PROJECT: src/Launch/Bloom.Launch, ASSEMBLY: Bloom.Launch}}
     image: bloom-lt-launch
     networks: {default: {aliases: [launch]}}
-    environment: {<<: [*dotnet-env, *launch-env], Launch__Mode: api}
+    env_file: ../../src/Launch/.env.test
+    environment: {<<: *dotnet-env, Launch__Mode: api}
     cpus: 0.35
     mem_limit: 320m
   launch-worker:
     <<: *worker
     image: bloom-lt-launch
-    environment: {<<: [*dotnet-env, *launch-env], Launch__Mode: worker}
+    env_file: ../../src/Launch/.env.test
+    environment: {<<: *dotnet-env, Launch__Mode: worker}
     cpus: 0.15
     mem_limit: 192m
 
@@ -378,13 +293,15 @@ services:
     build: {context: ../.., dockerfile: deploy/docker/Dockerfile, target: app, args: {PROJECT: src/Order/Bloom.Order, ASSEMBLY: Bloom.Order}}
     image: bloom-lt-order
     networks: {default: {aliases: [order]}}
-    environment: {<<: [*dotnet-env, *order-env], Order__Mode: api}
+    env_file: ../../src/Order/.env.test
+    environment: {<<: *dotnet-env, Order__Mode: api}
     cpus: 0.4
     mem_limit: 320m
   order-worker:
     <<: *worker
     image: bloom-lt-order
-    environment: {<<: [*dotnet-env, *order-env], Order__Mode: worker}
+    env_file: ../../src/Order/.env.test
+    environment: {<<: *dotnet-env, Order__Mode: worker}
     cpus: 0.08
     mem_limit: 192m
 
@@ -394,13 +311,15 @@ services:
     build: {context: ../.., dockerfile: deploy/docker/Dockerfile, target: app, args: {PROJECT: src/Payment/Bloom.Payment, ASSEMBLY: Bloom.Payment}}
     image: bloom-lt-payment
     networks: {default: {aliases: [payment]}}
-    environment: {<<: [*dotnet-env, *payment-env], Payment__Mode: api}
+    env_file: ../../src/Payment/.env.test
+    environment: {<<: *dotnet-env, Payment__Mode: api}
     cpus: 0.2
     mem_limit: 224m
   payment-worker:
     <<: *worker
     image: bloom-lt-payment
-    environment: {<<: [*dotnet-env, *payment-env], Payment__Mode: worker}
+    env_file: ../../src/Payment/.env.test
+    environment: {<<: *dotnet-env, Payment__Mode: worker}
     cpus: 0.07
     mem_limit: 192m
 
@@ -411,14 +330,16 @@ services:
     build: {context: ../.., dockerfile: deploy/docker/Dockerfile, target: app, args: {PROJECT: src/Fulfillment/Bloom.Fulfillment, ASSEMBLY: Bloom.Fulfillment}}
     image: bloom-lt-fulfillment
     networks: {default: {aliases: [fulfillment]}}
-    environment: {<<: [*dotnet-env, *fulfillment-env], Fulfillment__Mode: api}
+    env_file: ../../src/Fulfillment/.env.test
+    environment: {<<: *dotnet-env, Fulfillment__Mode: api}
     cpus: 0.05
     mem_limit: 224m
   fulfillment-worker:
     <<: *worker
     extra_hosts: ["api.goshippo.com:127.0.0.1"] # Shippo base URL is hard-coded (spec 8): blackhole it so no traffic reaches the real API
     image: bloom-lt-fulfillment
-    environment: {<<: [*dotnet-env, *fulfillment-env], Fulfillment__Mode: worker}
+    env_file: ../../src/Fulfillment/.env.test
+    environment: {<<: *dotnet-env, Fulfillment__Mode: worker}
     cpus: 0.05
     mem_limit: 192m
 
@@ -428,13 +349,15 @@ services:
     build: {context: ../.., dockerfile: deploy/docker/Dockerfile, target: app, args: {PROJECT: src/Notification/Bloom.Notification, ASSEMBLY: Bloom.Notification}}
     image: bloom-lt-notification
     networks: {default: {aliases: [notification]}}
-    environment: {<<: [*dotnet-env, *notification-env], Notification__Mode: api}
+    env_file: ../../src/Notification/.env.test
+    environment: {<<: *dotnet-env, Notification__Mode: api}
     cpus: 0.08
     mem_limit: 224m
   notification-worker:
     <<: *worker
     image: bloom-lt-notification
-    environment: {<<: [*dotnet-env, *notification-env], Notification__Mode: worker}
+    env_file: ../../src/Notification/.env.test
+    environment: {<<: *dotnet-env, Notification__Mode: worker}
     cpus: 0.09
     mem_limit: 192m
 

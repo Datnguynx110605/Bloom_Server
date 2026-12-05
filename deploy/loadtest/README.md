@@ -8,6 +8,7 @@ container) with fake Stripe and Google, plus k6 tests that measure it through th
 fake Stripe/Google/Shippo secrets, the admin password) and the admin TOTP secret in `seed-staff.sql`. They are committed so the stack
 starts with one command. They are safe only because nothing outside this stack uses them. Never reuse any of them in another
 environment, and never point this stack at real providers (spec 5.6).
+The per-service app settings (connection strings, URLs, keys) now live in `src/<Service>/.env.test`, which each `-api` and `-worker` container reads through `env_file`.
 
 ## Prerequisites
 
