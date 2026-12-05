@@ -101,6 +101,17 @@ def _selector_name(selector) -> str:
     return name
 
 
+def _grants_8081(rule) -> bool:
+    """True if the rule opens 8081: no ports, a protocol-only entry, 8081, the named port grpc, or a range covering it."""
+    for p in rule.get("ports") or [{}]:
+        port = p.get("port")
+        if port is None or port == "grpc" or str(port) == "8081":
+            return True
+        if isinstance(port, int) and port <= 8081 <= p.get("endPort", port):
+            return True
+    return False
+
+
 def assert_grpc_edges(docs, profile):
     policies = by_kind(docs, "NetworkPolicy")
     deny = [p for p in policies if meta_name(p) == "default-deny-ingress"]
@@ -108,10 +119,26 @@ def assert_grpc_edges(docs, profile):
     edges = set()
     for p in policies:
         for rule in p["spec"].get("ingress", []):
-            if any(str(port.get("port")) == "8081" for port in rule.get("ports", [])):
-                to = _selector_name(p["spec"]["podSelector"])
-                edges |= {(_selector_name(f["podSelector"]), to) for f in rule["from"]}
+            if not _grants_8081(rule):
+                continue
+            where = f"NetworkPolicy/{meta_name(p)}"
+            to = _selector_name(p["spec"]["podSelector"])
+            sources = rule.get("from") or []
+            assert sources, f"{where}: rule opens 8081 to every source"
+            for f in sources:
+                assert set(f) == {"podSelector"}, f"{where}: 8081 source must be a bare podSelector, got {sorted(f)}"
+                edges.add((_selector_name(f["podSelector"]), to))
     assert edges == GRPC_EDGES, f"gRPC edges differ: extra {sorted(edges - GRPC_EDGES)}, missing {sorted(GRPC_EDGES - edges)}"
+
+
+CLUSTER_SCOPED = {"Namespace", "ClusterRole", "ClusterRoleBinding", "CustomResourceDefinition", "IngressClass", "StorageClass", "PersistentVolume", "PriorityClass"}
+
+
+def assert_namespace_bloom(docs, profile):
+    for d in docs:
+        if d["kind"] not in CLUSTER_SCOPED:
+            ns = d["metadata"].get("namespace")
+            assert ns == "bloom", f"{d['kind']}/{meta_name(d)}: namespace {ns!r}, want 'bloom'"
 
 
 def assert_ingress_host(docs, profile):
@@ -130,6 +157,7 @@ ASSERTIONS = [
     assert_probes,
     assert_resources_set,
     assert_grpc_edges,
+    assert_namespace_bloom,
     assert_ingress_host,
 ]
 

@@ -6,7 +6,9 @@ set -euo pipefail
 KUSTOMIZE=registry.k8s.io/kustomize/kustomize:v5.7.1
 KUBECONFORM=ghcr.io/yannh/kubeconform:v0.7.0
 YQ=mikefarah/yq:4.47.1
-CRDS='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+# Schema inputs are pinned (k8s version, catalog commit) so an upstream change cannot turn the check red unannounced.
+K8S_VERSION=1.33.0
+CRDS='https://raw.githubusercontent.com/datreeio/CRDs-catalog/a156431e79b70bc42c4a280a90abc1d5f1045e69/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
 K8S="$(cd "$(dirname "$0")" && pwd)"
 PROFILES=(single ha)
@@ -18,7 +20,7 @@ render() { # <dir under deploy/k8s> -> $tmp/<name>.yaml
   docker run --rm --network none -v "$K8S:/k8s:ro" "$KUSTOMIZE" build "/k8s/$1" >"$tmp/$(basename "$1").yaml"
 }
 schema() { # <name>
-  docker run --rm -i "$KUBECONFORM" -strict -summary -schema-location default -schema-location "$CRDS" - <"$tmp/$1.yaml"
+  docker run --rm -i "$KUBECONFORM" -strict -summary -kubernetes-version "$K8S_VERSION" -schema-location default -schema-location "$CRDS" - <"$tmp/$1.yaml"
 }
 
 status=0
