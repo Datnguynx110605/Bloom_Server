@@ -1,4 +1,4 @@
-# Ported from deploy/compose/prometheus.yml. Task 6 patches the retention arg (single: 3d).
+# Ported from deploy/compose/prometheus.yml. overlays/single patches the retention arg (3d).
 apiVersion: v1
 kind: ConfigMap
 metadata:

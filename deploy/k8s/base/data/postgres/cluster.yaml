@@ -1,4 +1,4 @@
-# CloudNativePG needs operator >= 1.26 (Database CRD) and the Barman Cloud plugin (native barmanObjectStore is deprecated); pinned in the cluster add-ons (Task 8).
+# CloudNativePG needs operator >= 1.26 (Database CRD) and the Barman Cloud plugin (native barmanObjectStore is deprecated); pinned in bootstrap/addons.
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:

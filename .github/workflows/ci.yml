@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 -I deploy/env/check_env_keys.py
-      # One discovery per folder (test modules import their siblings by bare name); later tasks add their folders to the list.
+      # One discovery per folder (test modules import their siblings by bare name).
       - run: |
           for d in deploy/env deploy/k8s; do
             python3 -I -m unittest discover -s "$d" -p 'test_*.py' || exit 1

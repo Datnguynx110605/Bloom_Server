@@ -6,7 +6,7 @@ Two profiles, picked by the `BLOOM_PROFILE` repository variable and the overlay 
 
 | Profile | Nodes | What it is |
 |---|---|---|
-| `single` | 1x t3.xlarge (4 vCPU, 16 GB) | Everything once. No node-failure survival (see section 11). |
+| `single` | 1x t3.xlarge (4 vCPU, 16 GB) | Everything once. No node-failure survival (see [HLD-ADR-026](../../doc/high-level-design/adr/HLD-ADR-026-k3s-on-ec2-deployment-profiles.md)). |
 | `ha` | 3x t3.large (2 vCPU, 8 GB each) + AWS Network Load Balancer | HLD 9.5 as approved: RabbitMQ 3-node quorum, Postgres primary + replica, Redis replica + Sentinel failover for gateway and launch, HPA, KEDA, Linkerd mTLS. |
 
 Order of work (each step is a section below):
@@ -178,7 +178,7 @@ kubectl get crd clusterissuers.cert-manager.io clusters.postgresql.cnpg.io \
   sealedsecrets.bitnami.com
 ```
 
-**Do not re-apply `bootstrap/` as a whole after an `ha` deploy.** Its `namespace.yaml` has no `linkerd.io/inject` annotation, which the `ha` overlay adds to the namespace; re-applying bootstrap strips it. If you change one bootstrap file later, apply that file alone, for example `kubectl apply -f deploy/k8s/bootstrap/cluster-issuer.yaml`; if you did re-apply it, re-apply the overlay afterwards.
+**Do not re-apply `bootstrap/` as a whole after an `ha` deploy.** Its `namespace.yaml` has no `linkerd.io/inject` annotation, which the `ha` overlay adds to the namespace; re-applying bootstrap strips it. If you change one bootstrap file later, apply that file alone, for example `kubectl apply -f deploy/k8s/bootstrap/cluster-issuer.yaml`; if you did re-apply it, restore the annotation with `kubectl annotate namespace bloom linkerd.io/inject=enabled --overwrite`. (Re-applying the whole overlay also restores it, but `kubectl apply -k` resets every service image to its untagged placeholder name: the new pods then wait in `ImagePullBackOff`, the old ones keep serving, and the next `ci` run on `main` rebuilds those services and fixes the images.)
 
 ## 8. Sealed Secrets: certificate and key backup
 
@@ -297,7 +297,7 @@ Create the Stripe endpoint after DNS and the certificate work (section 13), beca
 
 ## 13. First deploy
 
-Prerequisites done: sections 2 to 11, all secrets sealed and pushed (`python3 -I deploy/k8s/changed_services.py --check-placeholders` prints nothing and exits 0).
+Prerequisites done: sections 2 to 11, all secrets sealed and committed (`python3 -I deploy/k8s/changed_services.py --check-placeholders` prints nothing and exits 0).
 
 1. **Apply the overlay once by hand.** CI cannot start the first deploy on its own: the migration Job needs the Postgres cluster `bloom-pg`, `migrate-credentials` and `ghcr-pull` to exist, and only this apply creates them.
 
@@ -315,7 +315,7 @@ Prerequisites done: sections 2 to 11, all secrets sealed and pushed (`python3 -I
 
    On `ha`, gateway-api and launch-api have no `spec.replicas` (the HPA owns it) and neither do the nine workers (KEDA owns it): the first apply starts one pod each until the HPA raises the two APIs to 2.
 
-2. **Let CI do the rest.** Push your local commits to `main` (the site values and the sealed secrets). When `ci` succeeds, `deploy` runs: with no `deploy-state` ConfigMap it builds all nine services, builds and runs `bloom-migrate` (the Job `migrate`, applied from `deploy/k8s/migrate/`, waited 10 minutes), applies the overlay with the new image tags, waits for every rollout, then records the deployed commit in the ConfigMap `deploy-state`. Because of the placeholder check it stops before building if any SealedSecret is unsealed. A failed migration makes the run wait the full 10 minutes before it fails; nothing is deployed in that case (`kubectl -n bloom logs job/migrate`).
+2. **Let CI do the rest.** Push your local commits to `main` (the site values and the sealed secrets). When `ci` succeeds, `deploy` runs: with no `deploy-state` ConfigMap it builds all nine services, builds and runs `bloom-migrate` (the Job `migrate`, applied from `deploy/k8s/migrate/`, waited 10 minutes), applies the overlay with the new image tags, waits for every rollout, then records the deployed commit in the ConfigMap `deploy-state`. A service whose running image has no tag (after a manual `kubectl apply -k`) is rebuilt even if its sources did not change, and a run for a commit older than the deployed one stops without touching the cluster (`ci` runs can finish out of order). Because of the placeholder check it stops before building if any SealedSecret is unsealed. A failed migration makes the run wait the full 10 minutes before it fails; nothing is deployed in that case (`kubectl -n bloom logs job/migrate`).
 
 3. **Verify** (these are the "verify on first deploy" items from section 17):
 
@@ -407,17 +407,24 @@ Downtime of a few minutes, no data move: node 1 keeps its volumes and stays in t
    ```
 
 4. Join nodes 2 and 3 as servers (section 5, `ha`), then install Linkerd (section 6).
-5. Apply the overlay and restart the pods so the Linkerd proxies are injected (injection happens only at pod creation):
+5. Prepare the Redis StatefulSets. `spec.serviceName` is immutable and differs between the profiles (`gateway-redis` vs `gateway-redis-nodes`), so delete the two StatefulSets and keep their pods and volumes; the `ha` apply recreates them and adopts the pods:
+
+   ```bash
+   kubectl -n bloom delete statefulset gateway-redis launch-redis --cascade=orphan
+   ```
+
+6. Apply the overlay:
 
    ```bash
    kubectl apply -k deploy/k8s/overlays/ha
-   kubectl -n bloom rollout restart deployment
    kubectl -n bloom get pods -w            # CNPG replica, rabbitmq-1/-2, Redis replicas and Sentinels come up
    ```
 
-6. Set the variable so CI applies the same overlay: `gh variable set BLOOM_PROFILE --body ha`.
-7. Move DNS: `api.<domain>` from the Elastic IP to the NLB name (lower the TTL a day before).
-8. Run the `ha` checks of section 13 step 3, including one Redis failover.
+   This resets every service Deployment to its untagged placeholder image, so their new pods wait in `ImagePullBackOff` while the old pods keep serving. Do **not** run `rollout restart` now: it would replace working pods with ones that cannot pull. RabbitMQ grows the quorum queues onto the new nodes by itself (continuous membership reconciliation).
+
+7. Set the variable so CI applies the same overlay, then let CI rebuild: `gh variable set BLOOM_PROFILE --body ha`, then re-run the latest `ci` run on `main` (Actions > ci > Re-run all jobs) or push a commit. The deploy sees the untagged images, rebuilds the nine services, and applies `ha` with real tags; the new pods are created with the Linkerd proxies (injection happens only at pod creation).
+8. Move DNS: `api.<domain>` from the Elastic IP to the NLB name (lower the TTL a day before).
+9. Run the `ha` checks of section 13 step 3, including one Redis failover.
 
 Switching back is not covered: `ha` to `single` would drop quorum members and the replica.
 
@@ -447,13 +454,14 @@ Memory per pod, request / limit, as rendered by `kubectl kustomize deploy/k8s/ov
 - `ha`: 9.67 GiB requests on 3x 8 GB (the test cap is 17 GiB of requests), CPU requests 3.91 vCPU of 6 (both include a 20 MiB / 10m request on every proxy; the proxies have no limit, so the limits total is unchanged). At full scale-out (every API HPA at 6 and every worker KEDA at 4) the rendered requests become 15.2 GiB. Not in the render: what the proxies use above their request (about 20-40 MiB each) and the Linkerd control plane (about 250-400 MiB); with the add-ons that is an estimate of 11-12 GiB at baseline. If real use shows the nodes too tight (`kubectl top nodes`), raise the instance size (t3.xlarge); the `ha` topology is never trimmed.
 - Postgres: `max_connections` 200; Pooler budgets (default_pool_size, transaction mode, one instance each) launch 40, order 40, the other six 15 (170 in total, at most 180 allowed); the app's `Maximum Pool Size` equals the Pooler's. A second Pooler instance would double that service's server connections, so instances stay 1.
 
-### What `single` gives up (spec 6.7)
+### What `single` gives up
 
-No node-failure survival (one node, one EBS volume); no Postgres replica (1 instance); no RabbitMQ quorum across nodes (quorum queues are still declared, 1 replica); no Redis failover; no mTLS (Linkerd off: service trust relies on the NetworkPolicies that admit only the gateway into service pods, which are part of base); no autoscaling headroom for the launch peak (QA targets apply to `ha` only; no HPA, no KEDA ScaledObjects); shorter observability retention (Prometheus 3d instead of 15d, Loki 72h instead of 7d, Tempo 24h instead of 72h). The backups to S3 still run.
+See [HLD-ADR-026](../../doc/high-level-design/adr/HLD-ADR-026-k3s-on-ec2-deployment-profiles.md) (the profile table and Consequences).
 
 ### Known limits (verify on first deploy)
 
 - **Linkerd control plane is a single replica on `ha`** (`linkerd install` without its HA values): while it is down, meshed pods keep serving but new pods cannot be injected or authorised.
+- **Gateway client IP behind the Linkerd inbound proxy on `ha` is unverified.** If the proxy reaches the app from 127.0.0.1, the Gateway's `TrustedProxies` (`10.42.0.0/16`) will not match and the per-IP rate limits collapse into one bucket. Verify on the first `ha` deploy: send requests from two different addresses and check the gateway logs for the client IP.
 - **Containers run as root.** The current `deploy/docker/Dockerfile` has no `USER`; nothing in the manifests changes that.
 - **Kubelet probes vs default-deny NetworkPolicies** on k3s's policy controller: unverified on a real cluster (section 13 step 3 says what a failure looks like).
 - **KEDA reads queue lengths over HTTP with the default vhost**: the host in Secret `keda-rabbitmq` ends in `/`; confirm the ScaledObjects report READY on `ha`.

@@ -1,5 +1,5 @@
 # Chart 0.9.0 = plugin v0.16.0, which requires CloudNativePG 1.30 or newer (its installation docs), matching cloudnative-pg.yaml.
-# Postgres backups go through this plugin (base/data/postgres/object-store.yaml, R5). It must sit in the operator's namespace and
+# Postgres backups go through this plugin (base/data/postgres/object-store.yaml). It must sit in the operator's namespace and
 # needs cert-manager (mutual TLS to the operator), so it is listed after cert-manager and cloudnative-pg; until both are up the
 # chart install fails and k3s's helm controller retries it.
 apiVersion: helm.cattle.io/v1

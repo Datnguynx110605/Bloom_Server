@@ -1,4 +1,4 @@
-# Not part of base: a Job's pod template is immutable, so every deploy deletes the old Job and applies this (Task 10).
+# Not part of base: a Job's pod template is immutable, so every deploy deletes the old Job and applies this.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: bloom

@@ -23,7 +23,7 @@ data:
           insecure: true
       prometheus:
         endpoint: 0.0.0.0:8889
-        # R10: Prometheus names equal 00-reliability §12 (no _total_total, no unit suffix).
+        # Prometheus names equal 00-reliability §12 (no _total_total, no unit suffix).
         add_metric_suffixes: false
       otlphttp:
         endpoint: http://loki:3100/otlp

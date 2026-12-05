@@ -1,7 +1,7 @@
 """Assertions over a rendered overlay: python3 -I test_manifests.py <profile> <render.jsonl>.
 
 Stdlib only. One function per assertion, each `(docs, profile)`; main() runs them all.
-Later tasks append assertions and add them to ASSERTIONS. Not a unittest module (R1):
+New assertions go into ASSERTIONS. Not a unittest module:
 `unittest discover` imports this file, so all work sits under __main__.
 """
 from __future__ import annotations
@@ -223,7 +223,7 @@ def assert_redis_isolated(docs, profile):
         name = f"{svc}-redis"
         assert name in sets, f"StatefulSet {name} missing"
         rs = sets[name]
-        allowed = {svc, name, f"{name}-sentinel"}  # R3: its own service's pods, its replicas and sentinels
+        allowed = {svc, name, f"{name}-sentinel"}  # its own service's pods, its replicas and sentinels
         labels = rs["spec"]["template"]["metadata"]["labels"]
         reached = False
         for p in policies:
@@ -318,7 +318,7 @@ def assert_observability_present(docs, profile):
     assert not missing, f"observability workloads missing: {missing}"
     maps = {meta_name(c): c.get("data", {}) for c in by_kind(docs, "ConfigMap")}
     mounted = [maps.get(v["configMap"]["name"], {}) for v in pod_spec(workloads["otel-collector"]).get("volumes", []) if "configMap" in v]
-    assert any("add_metric_suffixes: false" in t for m in mounted for t in m.values()), "collector config lacks add_metric_suffixes: false (R10)"
+    assert any("add_metric_suffixes: false" in t for m in mounted for t in m.values()), "collector config lacks add_metric_suffixes: false (Prometheus names equal 00-reliability section 12)"
     # Spec 6.3: Grafana is reached by port-forward only.
     for s in by_kind(docs, "Service"):
         if s["spec"].get("selector", {}).get(NAME) == "grafana":

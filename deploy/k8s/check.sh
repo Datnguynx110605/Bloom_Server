@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Render every kustomization, validate with kubeconform, run the assertions per profile.
-# Only `docker run --rm` pinned tool containers. Later tasks add dirs to PROFILES / EXTRA.
+# Only `docker run --rm` pinned tool containers.
 set -euo pipefail
 
 KUSTOMIZE=registry.k8s.io/kustomize/kustomize:v5.7.1
