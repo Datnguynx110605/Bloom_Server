@@ -7,6 +7,7 @@ Later tasks append assertions and add them to ASSERTIONS. Not a unittest module 
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -185,6 +186,16 @@ def assert_pooler_budgets(docs, profile):
     assert total <= limit - 20, f"pool budgets sum {total} > max_connections {limit} - 20"
 
 
+def assert_app_pool_matches_pooler(docs, profile):
+    """The app's Maximum Pool Size (src/<Service>/.env.example) equals its Pooler's default_pool_size (HLD-ADR-004)."""
+    for p in by_kind(docs, "Pooler"):
+        svc = meta_name(p).removeprefix("pg-pooler-")
+        path = HERE.parent.parent / "src" / svc.capitalize() / ".env.example"
+        found = re.findall(rf"^{svc.capitalize()}__Database=.*?Maximum Pool Size=(\w+)", path.read_text(), re.M)
+        want = p["spec"]["pgbouncer"]["parameters"]["default_pool_size"]
+        assert found == [want], f"{path.relative_to(HERE.parent.parent)}: Maximum Pool Size {found}, want {want} (pg-pooler-{svc} default_pool_size)"
+
+
 def assert_redis_set(docs, profile):
     sets = {meta_name(d): d for d in by_kind(docs, "StatefulSet") if meta_name(d).endswith("-redis")}
     assert set(sets) == {f"{s}-redis" for s in REDIS_SERVICES}, f"Redis StatefulSets differ: {sorted(sets)}"
@@ -268,6 +279,7 @@ ASSERTIONS = [
     assert_ingress_host,
     assert_databases_and_roles,
     assert_pooler_budgets,
+    assert_app_pool_matches_pooler,
     assert_redis_set,
     assert_redis_isolated,
 ]

@@ -106,7 +106,7 @@ def data_docs():
 
 
 class DataTier(unittest.TestCase):
-    CHECKS = [tm.assert_databases_and_roles, tm.assert_pooler_budgets, tm.assert_redis_set, tm.assert_redis_isolated, tm.assert_migrate_direct, tm.assert_resources_set]
+    CHECKS = [tm.assert_databases_and_roles, tm.assert_pooler_budgets, tm.assert_app_pool_matches_pooler, tm.assert_redis_set, tm.assert_redis_isolated, tm.assert_migrate_direct, tm.assert_resources_set]
 
     def broken(self, mutate):
         docs = copy.deepcopy(data_docs())
@@ -153,6 +153,7 @@ class DataTier(unittest.TestCase):
             "role secret": (set_("Cluster", "bloom-pg", ["spec", "managed", "roles", 0, "passwordSecret", "name"], "pg-role-x"), "assert_databases_and_roles"),
             "pool mode": (set_("Pooler", "pg-pooler-catalog", ["spec", "pgbouncer", "poolMode"], "session"), "assert_pooler_budgets"),
             "launch budget": (set_("Pooler", "pg-pooler-launch", ["spec", "pgbouncer", "parameters", "default_pool_size"], "15"), "assert_pooler_budgets"),
+            "app pool differs from pooler": (set_("Pooler", "pg-pooler-catalog", ["spec", "pgbouncer", "parameters", "default_pool_size"], "20"), "assert_app_pool_matches_pooler"),
             "budget over max_connections": (set_("Cluster", "bloom-pg", ["spec", "postgresql", "parameters", "max_connections"], "100"), "assert_pooler_budgets"),
             "pooler missing": (drop("Pooler", "pg-pooler-order"), "assert_pooler_budgets"),
             "pooler no resources": (set_("Pooler", "pg-pooler-order", ["spec", "template", "spec", "containers", 0, "resources"], {}), "assert_resources_set"),
